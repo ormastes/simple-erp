@@ -22,6 +22,8 @@ Write requests also produce decisions and receipts so accepted/denied outcomes
 are explicit.
 Readiness evidence aggregates identity, RBAC, validation, ledger, recovery,
 security, and guarded-write gates for release handoff.
+Durable-store readiness is intentionally blocked until the example has a
+supported durable storage facade.
 
 Run:
 

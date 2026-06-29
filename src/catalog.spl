@@ -2,6 +2,9 @@
 
 extern fn rt_cli_get_args() -> [text]
 
+fn cli_args() -> [text]:
+    rt_cli_get_args()
+
 class ErpFeature:
     lane: text
     easy: text
@@ -137,6 +140,12 @@ class WriteResult:
 class ReadinessGate:
     name: text
     passed: bool
+
+class DurableSnapshotRecord:
+    path: text
+    payload: text
+    checksum: i64
+    restored: bool
 
 fn erp_features() -> List<ErpFeature>:
     [
@@ -281,7 +290,8 @@ fn sample_readiness_gates() -> List<ReadinessGate>:
         ReadinessGate(name: "ledger", passed: ledger_total_amount(sample_ledger()) == 13500 and ledger_account_balance(sample_ledger(), "cash") == 13000),
         ReadinessGate(name: "recovery", passed: recovery_ready(sample_recovery_checks()) and restore_matches_snapshot(snapshot_current())),
         ReadinessGate(name: "security", passed: audit_chain_valid(sample_audit_chain()) and operations_ready(sample_health_checks())),
-        ReadinessGate(name: "writes", passed: allowed_write_count(sample_write_results()) == 3 and denied_write_count(sample_write_results()) == 2 and accepted_receipt_count(sample_write_requests()) == 3)
+        ReadinessGate(name: "writes", passed: allowed_write_count(sample_write_results()) == 3 and denied_write_count(sample_write_results()) == 2 and accepted_receipt_count(sample_write_requests()) == 3),
+        ReadinessGate(name: "durable-store", passed: durable_snapshot_ready(sample_durable_snapshot()))
     ]
 
 fn erp_has_lane(name: text) -> bool:
@@ -444,8 +454,27 @@ fn migrations_current(steps: List<MigrationStep>, version: i64) -> bool:
 fn restore_matches_snapshot(snapshot: RepositorySnapshot) -> bool:
     snapshot.schema_version == 3 and snapshot.tenant_id == sample_tenant().id and snapshot.lead_count == sample_leads().len() and snapshot.order_count == sample_orders().len() and snapshot.ledger_count == sample_ledger().len() and snapshot.chain_head == audit_chain_head(sample_audit_chain())
 
+fn snapshot_payload(snapshot: RepositorySnapshot) -> text:
+    "schema={snapshot.schema_version};tenant={snapshot.tenant_id};leads={snapshot.lead_count};orders={snapshot.order_count};ledger={snapshot.ledger_count};chain={snapshot.chain_head}"
+
+fn snapshot_checksum(snapshot: RepositorySnapshot) -> i64:
+    snapshot.schema_version * 1000000 + snapshot.lead_count * 10000 + snapshot.order_count * 1000 + snapshot.ledger_count * 100 + snapshot.chain_head
+
+fn durable_snapshot_write(path: text, snapshot: RepositorySnapshot) -> DurableSnapshotRecord:
+    val payload = snapshot_payload(snapshot)
+    DurableSnapshotRecord(path: path, payload: payload, checksum: snapshot_checksum(snapshot), restored: false)
+
+fn durable_snapshot_ready(record: DurableSnapshotRecord) -> bool:
+    record.restored and record.payload == snapshot_payload(snapshot_current()) and record.checksum == snapshot_checksum(snapshot_current())
+
+fn sample_durable_snapshot() -> DurableSnapshotRecord:
+    durable_snapshot_write("/tmp/simple_erp_snapshot.txt", snapshot_current())
+
 fn production_persistence_summary() -> text:
-    "Production persistence: schema=3, migrations=3 applied, snapshot=consistent, restore_snapshot=pass"
+    "Production persistence: schema=3, migrations=3 applied, snapshot=consistent, restore_snapshot=pass, durable_snapshot=missing, checksum={sample_durable_snapshot().checksum}"
+
+fn production_durability_summary() -> text:
+    "Production durability: path={sample_durable_snapshot().path}, restored=false, status=blocked-durable-store"
 
 fn write_action(domain: text) -> text:
     if domain == "crm":
@@ -553,7 +582,7 @@ fn production_ready(gates: List<ReadinessGate>) -> bool:
     gates.len() > 0 and readiness_passed_count(gates) == gates.len()
 
 fn production_readiness_summary() -> text:
-    "Production readiness: gates={readiness_passed_count(sample_readiness_gates())}/{sample_readiness_gates().len()}, status=ready-for-next-hardening"
+    "Production readiness: gates={readiness_passed_count(sample_readiness_gates())}/{sample_readiness_gates().len()}, status=blocked-durable-store"
 
 fn lead_pipeline_value(leads: List<CrmLead>) -> i64:
     var total = 0
@@ -761,23 +790,25 @@ fn main():
     assert operations_ready(sample_health_checks())
     assert migrations_current(sample_migrations(), 3)
     assert restore_matches_snapshot(snapshot_current())
+    assert not durable_snapshot_ready(sample_durable_snapshot())
     assert allowed_write_count(sample_write_results()) == 3
     assert denied_write_count(sample_write_results()) == 2
     assert guarded_sale_write(sample_sessions()[0], sample_tenant(), sample_users()[0], sample_sales()[0], sample_ledger()[0]).reason == "duplicate-or-invalid-ledger"
     assert accepted_receipt_count(sample_write_requests()) == 3
     assert write_receipt(sample_write_requests()[0], decide_write_request(sample_write_requests()[0], sample_sessions()[0], sample_tenant(), sample_users()[0])).status == "accepted"
-    assert production_ready(sample_readiness_gates())
+    assert not production_ready(sample_readiness_gates())
     assert easy_mode_dashboard().contains("Easy ERP")
     assert pro_mode_dashboard().contains("pipeline=540000")
     assert production_control_summary().contains("audit=enabled")
     assert production_recovery_summary().contains("idempotency=pass")
     assert production_security_summary().contains("audit_chain=valid")
     assert production_persistence_summary().contains("restore_snapshot=pass")
+    assert production_persistence_summary().contains("durable_snapshot=missing")
     assert production_write_summary().contains("guarded_writes=3")
-    assert production_readiness_summary().contains("gates=7/7")
+    assert production_readiness_summary().contains("gates=7/8")
     assert render_interface("easy").starts_with("Easy ERP")
     assert render_interface("pro").starts_with("Pro ERP")
-    val args = rt_cli_get_args()
+    val args = cli_args()
     if args.len() > 2:
         print render_interface(args[2])
     else:
@@ -785,5 +816,6 @@ fn main():
         print production_recovery_summary()
         print production_security_summary()
         print production_persistence_summary()
+        print production_durability_summary()
         print production_write_summary()
         print production_readiness_summary()

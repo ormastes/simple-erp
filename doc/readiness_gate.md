@@ -15,6 +15,7 @@ be called production ready, and what still blocks a real deployment.
 - Health checks expose live, ready, degraded, and unsafe states.
 - Recovery evidence proves backup freshness, restore parity, and chain integrity.
 - Secret redaction applies to logs, exports, operator views, and recovery notes.
+- Durable-store readiness passes before the example is called production ready.
 
 ## Release-Blocking Gates
 
@@ -24,6 +25,8 @@ be called production ready, and what still blocks a real deployment.
 4. Any operator surface can leak secrets or raw internal errors.
 5. Any restore can pass without parity against schema, chain head, and ledger history.
 6. Any team owns a gate but not the evidence that proves it.
+7. Durable storage is missing or cannot restore a snapshot from a supported
+   storage facade.
 
 ## Team Ownership
 
