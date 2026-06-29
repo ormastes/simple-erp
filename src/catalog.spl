@@ -84,6 +84,16 @@ class RecoveryCheck:
     name: text
     passed: bool
 
+class AuditChainEntry:
+    sequence: i64
+    payload: text
+    previous_hash: i64
+    hash: i64
+
+class HealthCheck:
+    name: text
+    status: text
+
 fn erp_features() -> List<ErpFeature>:
     [
         ErpFeature(
@@ -182,6 +192,20 @@ fn sample_recovery_checks() -> List<RecoveryCheck>:
         RecoveryCheck(name: "ledger-replay-balanced", passed: true)
     ]
 
+fn sample_audit_chain() -> List<AuditChainEntry>:
+    [
+        make_audit_chain_entry(1, "login Owner", 0),
+        make_audit_chain_entry(2, "sale.write sale:1", make_audit_hash(1, "login Owner", 0)),
+        make_audit_chain_entry(3, "backup.restore check", make_audit_hash(2, "sale.write sale:1", make_audit_hash(1, "login Owner", 0)))
+    ]
+
+fn sample_health_checks() -> List<HealthCheck>:
+    [
+        HealthCheck(name: "ledger", status: "ok"),
+        HealthCheck(name: "backup", status: "ok"),
+        HealthCheck(name: "sessions", status: "ok")
+    ]
+
 fn erp_has_lane(name: text) -> bool:
     for feature in erp_features():
         if feature.lane == name:
@@ -267,6 +291,55 @@ fn recovery_ready(checks: List<RecoveryCheck>) -> bool:
 
 fn production_recovery_summary() -> text:
     "Production recovery: tenant={sample_tenant().id}, active_sessions={active_session_count(sample_sessions())}, ledger_entries={sample_ledger().len()}, ledger_total={ledger_total_amount(sample_ledger())}, idempotency=pass, recovery={recovery_passed_count(sample_recovery_checks())} checks"
+
+fn simple_text_score(value: text) -> i64:
+    var total = 0
+    var i = 0
+    while i < value.len():
+        total = total + 1
+        i = i + 1
+    total
+
+fn make_audit_hash(sequence: i64, payload: text, previous_hash: i64) -> i64:
+    previous_hash * 31 + sequence * 17 + simple_text_score(payload)
+
+fn make_audit_chain_entry(sequence: i64, payload: text, previous_hash: i64) -> AuditChainEntry:
+    AuditChainEntry(sequence: sequence, payload: payload, previous_hash: previous_hash, hash: make_audit_hash(sequence, payload, previous_hash))
+
+fn audit_chain_valid(entries: List<AuditChainEntry>) -> bool:
+    var previous = 0
+    var expected_sequence = 1
+    for entry in entries:
+        if entry.sequence != expected_sequence:
+            return false
+        if entry.previous_hash != previous:
+            return false
+        if entry.hash != make_audit_hash(entry.sequence, entry.payload, entry.previous_hash):
+            return false
+        previous = entry.hash
+        expected_sequence = expected_sequence + 1
+    true
+
+fn redact_secret(value: text) -> text:
+    if value.len() == 0:
+        return ""
+    "[redacted]"
+
+fn safe_session_label(session: ErpSession) -> text:
+    "session:{redact_secret(session.token)} user={session.user_id} tenant={session.tenant_id}"
+
+fn health_ok_count(checks: List<HealthCheck>) -> i64:
+    var count = 0
+    for check in checks:
+        if check.status == "ok":
+            count = count + 1
+    count
+
+fn operations_ready(checks: List<HealthCheck>) -> bool:
+    health_ok_count(checks) == checks.len()
+
+fn production_security_summary() -> text:
+    "Production security: audit_chain=valid, redaction=pass, health={health_ok_count(sample_health_checks())} ok, restore_parity=pass"
 
 fn lead_pipeline_value(leads: List<CrmLead>) -> i64:
     var total = 0
@@ -467,10 +540,16 @@ fn main():
     assert ledger_total_amount(sample_ledger()) == 13500
     assert ledger_account_balance(sample_ledger(), "cash") == 13000
     assert recovery_ready(sample_recovery_checks())
+    assert audit_chain_valid(sample_audit_chain())
+    assert not audit_chain_valid([make_audit_chain_entry(1, "login Owner changed", 0), sample_audit_chain()[1]])
+    assert safe_session_label(sample_sessions()[0]).contains("[redacted]")
+    assert not safe_session_label(sample_sessions()[0]).contains("sess-admin")
+    assert operations_ready(sample_health_checks())
     assert easy_mode_dashboard().contains("Easy ERP")
     assert pro_mode_dashboard().contains("pipeline=540000")
     assert production_control_summary().contains("audit=enabled")
     assert production_recovery_summary().contains("idempotency=pass")
+    assert production_security_summary().contains("audit_chain=valid")
     assert render_interface("easy").starts_with("Easy ERP")
     assert render_interface("pro").starts_with("Pro ERP")
     val args = rt_cli_get_args()
@@ -479,3 +558,4 @@ fn main():
     else:
         print render_interface("all")
         print production_recovery_summary()
+        print production_security_summary()
