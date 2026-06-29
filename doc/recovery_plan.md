@@ -8,8 +8,11 @@ chain.
 
 ## Goals
 
-- Tenant-aware sessions must be present on every write and restore action, and
-  expired sessions must not resume work after restore.
+- Tenant-aware sessions must be present on every CRM, reservation, and sale
+  write and restore action, and expired sessions must not resume work after
+  restore.
+- Restored writes must still pass RBAC, validation, audit event creation,
+  idempotency, ledger acceptance, and result reporting.
 - Appends to inventory, sales, payment, and reservation ledgers must be
   idempotent.
 - Balance checks must derive from the ledger, not from ad hoc counters.
@@ -25,18 +28,20 @@ chain.
 1. Capture a backup of the durable store, ledger state, and chain heads.
 2. Restore into a fresh target.
 3. Replay ledger entries in order and verify the previous-hash links.
-4. Check balances for inventory, open sales, paid sales, reservations, and
+4. Re-run the guarded-write contract on restored CRM, reservation, and sale
+   writes before they are accepted again.
+5. Check balances for inventory, open sales, paid sales, reservations, and
    other tracked totals.
-5. Confirm secrets stay redacted in logs, exports, and operator output.
-6. Compare restore results to the pre-backup expected values and health checks.
-7. Compare restored snapshots against pre-backup snapshots.
-8. Record the restore result and the actor that ran it.
+6. Confirm secrets stay redacted in logs, exports, and operator output.
+7. Compare restore results to the pre-backup expected values and health checks.
+8. Compare restored snapshots against pre-backup snapshots.
+9. Record the restore result and the actor that ran it.
 
 ## Responsibilities
 
 - Identity Team: sessions, expiry, tenant context, and write authorization.
-- Core Ledger Team: idempotent append-only writes, chain integrity, and balance
-  derivation.
+- Guarded Write Team: idempotent append-only writes, audit events, result
+  reporting, chain acceptance, and balance derivation hooks.
 - Security Ops Team: secret redaction, safe output, and operator evidence.
 - Recovery Team: backup, restore, replay, parity, and verification.
 - QA Team: scenario coverage for retry, restore, duplicate-submit, and redaction
@@ -45,6 +50,8 @@ chain.
 ## Acceptance Checks
 
 - A repeated write with the same idempotency key does not change totals twice.
+- A restored write still requires tenant/session, RBAC, validation, audit, and
+  ledger acceptance before it reports success.
 - A restored database matches ledger-derived balances and chain heads.
 - A restored database keeps redacted secrets out of operator-visible output.
 - A backup without restore evidence is not treated as production ready.

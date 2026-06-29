@@ -3,6 +3,12 @@
 
 ## Slice Records
 
+- `WriteRequest`: tenant id, session id, actor id, domain target, idempotency key,
+  and payload.
+- `WriteDecision`: allowed or denied, validation result, RBAC result, and
+  rejection reason.
+- `WriteReceipt`: request id, audit event id, ledger acceptance id, and result
+  status.
 - `ErpFeature`: lane id and easy/pro descriptions.
 - `CrmLead`: account, contact, stage, value, and next action.
 - `CrmQuote`: lead id, amount, and approval state.
@@ -29,36 +35,37 @@
 
 ## Production Slice
 
-The production slice keeps a narrow shape:
+The production guarded-write slice keeps a narrow shape:
 
 - tenant-aware sessions decide who can write, and expired sessions fail closed;
-- append-only ledgers record every stock, sales, reservation, and payment change;
-- idempotency keys prevent duplicate appends from double counting;
+- RBAC gates every CRM, reservation, and sale write before domain mutation;
+- validation runs before audit or ledger work so bad input never creates a
+  durable record;
+- every accepted write creates an audit event before the ledger accepts the
+  domain change;
+- idempotency keys prevent duplicate submits from double counting;
+- ledger acceptance is explicit and returns a result the caller can report;
 - ledger and audit entries are chained so tampering breaks the hash trail;
 - secret redaction happens before logs, exports, and restore evidence;
 - balance checks derive from ledger history rather than mutable counters;
 - backup and restore drills must prove the restored store matches expected
-  balances and chain heads;
+  balances, chain heads, and acceptance history;
 - health checks must expose live, ready, degraded, and unsafe states.
 
 ## Slice Workflows
 
-- CRM pipeline excludes won leads and supports stage advancement.
-- Quote totals include approved quotes only.
-- Reservation booking rejects over-capacity requests.
-- Reservation lifecycle supports booking, hold with deposit, cancel, and
-  no-show.
-- Selling totals include tax and distinguish paid from unpaid work.
-- Payment audit coverage counts every sample selling channel.
-- RBAC distinguishes admin, operator, and auditor permissions.
-- Validation guards CRM, reservation, and sale sample records.
-- Audit events record controlled actions and carry redaction markers.
-- Inventory availability subtracts reserved stock, and fulfillment requires paid
-  orders with enough available stock.
-- Active session checks require matching tenant/user context and reject expired
-  sessions.
-- Ledger writes reject duplicate idempotency keys and derive account balances
-  from append-only entries.
+- CRM writes require tenant/session context, RBAC, validation, audit event
+  creation, idempotency, ledger acceptance, and a reported result.
+- Reservation writes require the same guard before booking, hold, cancel, or
+  no-show state changes are accepted.
+- Sale writes require the same guard before payment, adjustment, or status
+  changes are accepted.
+- Audit events record the actor, tenant, target, decision, and redaction
+  markers.
+- Result reporting returns accepted, denied, validation-failed, or duplicate
+  outcomes without guessing.
+- Ledger acceptance rejects duplicate idempotency keys and derives accepted
+  totals from append-only entries.
 - Ledger chain checks fail when the previous hash does not match the current
   trail.
 - Recovery readiness requires every backup/restore/replay/parity check to pass.
@@ -70,15 +77,14 @@ The production slice keeps a narrow shape:
 
 ## Production Roadmap
 
-1. Add auth, session expiry, tenant context, and RBAC before any durable write
-   path.
-2. Put validation, redaction, and audit on every state change so bad input and
-   untracked writes fail fast.
-3. Introduce append-only ledgers with idempotency keys, balance checks, and
-   tamper-evident chain hashes for inventory, orders, payments, and reservation
-   changes.
-4. Connect CRM, store, and reservation actions to the shared ledger, audit,
-   and redaction path.
+1. Add tenant/session resolution, RBAC, and validation before any durable
+   write path.
+2. Put audit event creation, idempotency, and result reporting on every state
+   change so duplicate or denied writes are explicit.
+3. Introduce append-only ledger acceptance with tamper-evident chain hashes for
+   CRM, reservation, and sale changes.
+4. Connect CRM, reservation, and sale actions to the shared guarded-write,
+   audit, and redaction path.
 5. Add backup/restore verification that replays ledger state, checks chain
    heads, and proves expected balances after restore.
 6. Add security hardening: least privilege, secret handling, tamper-evident
@@ -91,13 +97,14 @@ The production slice keeps a narrow shape:
 ## Design Notes
 
 - Keep the shared core small: one identity contract, one validation path, one
-  redaction policy, one audit format, and one ledger chain model.
+  redaction policy, one audit format, one ledger acceptance model, and one
+  result-reporting shape.
 - Let lane modules own business rules, but not permission policy, audit shape,
-  or secret handling.
-- Treat inventory and order state as ledgered facts rather than mutable ad hoc
-  counters.
+  acceptance rules, or secret handling.
+- Treat CRM, reservation, and sale state as accepted facts rather than mutable
+  ad hoc counters.
 - Keep restore verification explicit: a restore is only good if the replayed
-  balances and chain heads match the pre-backup ledger totals.
+  balances, acceptance history, and chain heads match the pre-backup totals.
 - Keep health checks read-only and fail closed when chain integrity or restore
   freshness is stale.
 - Keep the current in-memory example intact until the production slice needs a

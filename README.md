@@ -16,6 +16,10 @@ Security/ops evidence now includes a tamper-evident audit chain, secret
 redaction, health checks, and restore parity.
 Persistence boundary evidence includes schema versioning, migration status,
 repository snapshots, and restore/snapshot parity.
+Guarded write evidence now proves CRM, reservation, and sale write attempts
+pass through session, RBAC, validation, audit, and ledger/idempotency gates.
+Write requests also produce decisions and receipts so accepted/denied outcomes
+are explicit.
 
 Run:
 

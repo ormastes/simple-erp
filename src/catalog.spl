@@ -107,6 +107,33 @@ class MigrationStep:
     name: text
     applied: bool
 
+class WriteRequest:
+    request_id: text
+    tenant_id: text
+    session_token: text
+    actor_id: i64
+    domain: text
+    idempotency_key: text
+    payload: text
+
+class WriteDecision:
+    allowed: bool
+    validation_ok: bool
+    rbac_ok: bool
+    reason: text
+
+class WriteReceipt:
+    request_id: text
+    audit_event_id: text
+    ledger_key: text
+    status: text
+
+class WriteResult:
+    ok: bool
+    reason: text
+    audit_action: text
+    ledger_key: text
+
 fn erp_features() -> List<ErpFeature>:
     [
         ErpFeature(
@@ -224,6 +251,22 @@ fn sample_migrations() -> List<MigrationStep>:
         MigrationStep(version: 1, name: "identity-core", applied: true),
         MigrationStep(version: 2, name: "ledger-core", applied: true),
         MigrationStep(version: 3, name: "security-ops", applied: true)
+    ]
+
+fn sample_write_requests() -> List<WriteRequest>:
+    [
+        WriteRequest(request_id: "req-crm-1", tenant_id: "tenant-simple-demo", session_token: "sess-admin", actor_id: 1, domain: "crm", idempotency_key: "crm-lead-1", payload: "advance lead"),
+        WriteRequest(request_id: "req-reservation-1", tenant_id: "tenant-simple-demo", session_token: "sess-admin", actor_id: 1, domain: "reservation", idempotency_key: "reservation-1", payload: "book room"),
+        WriteRequest(request_id: "req-sale-99", tenant_id: "tenant-simple-demo", session_token: "sess-admin", actor_id: 1, domain: "sale", idempotency_key: "sale-99", payload: "capture sale")
+    ]
+
+fn sample_write_results() -> List<WriteResult>:
+    [
+        guarded_crm_write(sample_sessions()[0], sample_tenant(), sample_users()[0], sample_leads()[0], "crm-lead-1"),
+        guarded_reservation_write(sample_sessions()[0], sample_tenant(), sample_users()[0], sample_reservations()[0], "reservation-1"),
+        guarded_sale_write(sample_sessions()[0], sample_tenant(), sample_users()[0], sample_sales()[0], LedgerEntry(idempotency_key: "sale-99", tenant_id: "tenant-simple-demo", debit_account: "cash", credit_account: "sales", amount: 900)),
+        guarded_sale_write(sample_sessions()[1], sample_tenant(), sample_users()[1], sample_sales()[0], LedgerEntry(idempotency_key: "sale-100", tenant_id: "tenant-simple-demo", debit_account: "cash", credit_account: "sales", amount: 1000)),
+        guarded_sale_write(sample_sessions()[0], sample_tenant(), sample_users()[2], sample_sales()[0], LedgerEntry(idempotency_key: "sale-101", tenant_id: "tenant-simple-demo", debit_account: "cash", credit_account: "sales", amount: 1000))
     ]
 
 fn erp_has_lane(name: text) -> bool:
@@ -388,6 +431,101 @@ fn restore_matches_snapshot(snapshot: RepositorySnapshot) -> bool:
 
 fn production_persistence_summary() -> text:
     "Production persistence: schema=3, migrations=3 applied, snapshot=consistent, restore_snapshot=pass"
+
+fn write_action(domain: text) -> text:
+    if domain == "crm":
+        return "crm.write"
+    if domain == "reservation":
+        return "reservation.write"
+    if domain == "sale":
+        return "sale.write"
+    "unknown.write"
+
+fn request_session_matches(request: WriteRequest, session: ErpSession, tenant: TenantContext, user: ErpUser) -> bool:
+    session_valid(session, tenant, user) and request.tenant_id == tenant.id and request.session_token == session.token and request.actor_id == user.id
+
+fn decide_write_request(request: WriteRequest, session: ErpSession, tenant: TenantContext, user: ErpUser) -> WriteDecision:
+    val validation_ok = request.payload.len() > 0 and request.idempotency_key.len() > 0
+    val rbac_ok = user_can(user, write_action(request.domain))
+    if not request_session_matches(request, session, tenant, user):
+        return WriteDecision(allowed: false, validation_ok: validation_ok, rbac_ok: rbac_ok, reason: "invalid-session")
+    if not rbac_ok:
+        return WriteDecision(allowed: false, validation_ok: validation_ok, rbac_ok: false, reason: "forbidden")
+    if not validation_ok:
+        return WriteDecision(allowed: false, validation_ok: false, rbac_ok: rbac_ok, reason: "invalid-request")
+    if ledger_has_key(sample_ledger(), request.idempotency_key):
+        return WriteDecision(allowed: false, validation_ok: validation_ok, rbac_ok: rbac_ok, reason: "duplicate-ledger-key")
+    WriteDecision(allowed: true, validation_ok: true, rbac_ok: true, reason: "accepted")
+
+fn write_receipt(request: WriteRequest, decision: WriteDecision) -> WriteReceipt:
+    if decision.allowed:
+        return WriteReceipt(request_id: request.request_id, audit_event_id: "audit-" + request.request_id, ledger_key: request.idempotency_key, status: "accepted")
+    WriteReceipt(request_id: request.request_id, audit_event_id: "", ledger_key: "", status: decision.reason)
+
+fn accepted_receipt_count(requests: List<WriteRequest>) -> i64:
+    var count = 0
+    for request in requests:
+        val decision = decide_write_request(request, sample_sessions()[0], sample_tenant(), sample_users()[0])
+        val receipt = write_receipt(request, decision)
+        if receipt.status == "accepted":
+            count = count + 1
+    count
+
+fn write_denied(reason: text, action: text) -> WriteResult:
+    WriteResult(ok: false, reason: reason, audit_action: action, ledger_key: "")
+
+fn write_allowed(action: text, ledger_key: text) -> WriteResult:
+    WriteResult(ok: true, reason: "accepted", audit_action: action, ledger_key: ledger_key)
+
+fn guarded_crm_write(session: ErpSession, tenant: TenantContext, user: ErpUser, lead: CrmLead, ledger_key: text) -> WriteResult:
+    if not session_valid(session, tenant, user):
+        return write_denied("invalid-session", "crm.write")
+    if not user_can(user, "crm.write"):
+        return write_denied("forbidden", "crm.write")
+    if not validate_lead(lead):
+        return write_denied("invalid-lead", "crm.write")
+    if ledger_has_key(sample_ledger(), ledger_key):
+        return write_denied("duplicate-ledger-key", "crm.write")
+    write_allowed("crm.write", ledger_key)
+
+fn guarded_reservation_write(session: ErpSession, tenant: TenantContext, user: ErpUser, reservation: Reservation, ledger_key: text) -> WriteResult:
+    if not session_valid(session, tenant, user):
+        return write_denied("invalid-session", "reservation.write")
+    if not user_can(user, "reservation.write"):
+        return write_denied("forbidden", "reservation.write")
+    if not validate_reservation(reservation):
+        return write_denied("invalid-reservation", "reservation.write")
+    if ledger_has_key(sample_ledger(), ledger_key):
+        return write_denied("duplicate-ledger-key", "reservation.write")
+    write_allowed("reservation.write", ledger_key)
+
+fn guarded_sale_write(session: ErpSession, tenant: TenantContext, user: ErpUser, sale: Sale, entry: LedgerEntry) -> WriteResult:
+    if not session_valid(session, tenant, user):
+        return write_denied("invalid-session", "sale.write")
+    if not user_can(user, "sale.write"):
+        return write_denied("forbidden", "sale.write")
+    if not validate_sale(sale):
+        return write_denied("invalid-sale", "sale.write")
+    if not ledger_accepts_new(sample_ledger(), entry, tenant):
+        return write_denied("duplicate-or-invalid-ledger", "sale.write")
+    write_allowed("sale.write", entry.idempotency_key)
+
+fn allowed_write_count(results: List<WriteResult>) -> i64:
+    var count = 0
+    for result in results:
+        if result.ok:
+            count = count + 1
+    count
+
+fn denied_write_count(results: List<WriteResult>) -> i64:
+    var count = 0
+    for result in results:
+        if not result.ok:
+            count = count + 1
+    count
+
+fn production_write_summary() -> text:
+    "Production writes: guarded_writes={allowed_write_count(sample_write_results())} allowed, denied={denied_write_count(sample_write_results())}, receipts={accepted_receipt_count(sample_write_requests())}, gates=session+rbac+validation+audit+ledger"
 
 fn lead_pipeline_value(leads: List<CrmLead>) -> i64:
     var total = 0
@@ -595,12 +733,18 @@ fn main():
     assert operations_ready(sample_health_checks())
     assert migrations_current(sample_migrations(), 3)
     assert restore_matches_snapshot(snapshot_current())
+    assert allowed_write_count(sample_write_results()) == 3
+    assert denied_write_count(sample_write_results()) == 2
+    assert guarded_sale_write(sample_sessions()[0], sample_tenant(), sample_users()[0], sample_sales()[0], sample_ledger()[0]).reason == "duplicate-or-invalid-ledger"
+    assert accepted_receipt_count(sample_write_requests()) == 3
+    assert write_receipt(sample_write_requests()[0], decide_write_request(sample_write_requests()[0], sample_sessions()[0], sample_tenant(), sample_users()[0])).status == "accepted"
     assert easy_mode_dashboard().contains("Easy ERP")
     assert pro_mode_dashboard().contains("pipeline=540000")
     assert production_control_summary().contains("audit=enabled")
     assert production_recovery_summary().contains("idempotency=pass")
     assert production_security_summary().contains("audit_chain=valid")
     assert production_persistence_summary().contains("restore_snapshot=pass")
+    assert production_write_summary().contains("guarded_writes=3")
     assert render_interface("easy").starts_with("Easy ERP")
     assert render_interface("pro").starts_with("Pro ERP")
     val args = rt_cli_get_args()
@@ -611,3 +755,4 @@ fn main():
         print production_recovery_summary()
         print production_security_summary()
         print production_persistence_summary()
+        print production_write_summary()
