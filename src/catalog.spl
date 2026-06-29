@@ -1,0 +1,265 @@
+# Simple ERP in-memory business example.
+
+extern fn rt_cli_get_args() -> [text]
+
+class ErpFeature:
+    lane: text
+    easy: text
+    pro: text
+
+class CrmLead:
+    id: i64
+    name: text
+    account: text
+    contact: text
+    stage: text
+    value: i64
+    next_action: text
+
+class CrmQuote:
+    id: i64
+    lead_id: i64
+    amount: i64
+    approved: bool
+
+class Reservation:
+    id: i64
+    resource: text
+    kind: text
+    capacity: i64
+    booked: i64
+    status: text
+    deposit: i64
+
+class Sale:
+    id: i64
+    channel: text
+    subtotal: i64
+    tax: i64
+    paid: bool
+    status: text
+    audit_note: text
+
+fn erp_features() -> List<ErpFeature>:
+    [
+        ErpFeature(
+            lane: "crm",
+            easy: "lead inbox, contact timeline, quote follow-up",
+            pro: "account hierarchy, activity SLA, quote approval, service history"
+        ),
+        ErpFeature(
+            lane: "reservation",
+            easy: "meeting, hotel room, and restaurant booking calendar",
+            pro: "resource capacity, holds, deposits, no-show policy, blackout rules"
+        ),
+        ErpFeature(
+            lane: "selling",
+            easy: "online shop, unmanned shop, restaurant, coffee, meal, bakery checkout",
+            pro: "auction, retail shop, inventory movement, tax, payment audit"
+        )
+    ]
+
+fn erp_feature_summary() -> text:
+    "Simple ERP: easy mode and pro mode for crm, reservation, selling"
+
+fn erp_feature_count() -> i64:
+    3
+
+fn sample_leads() -> List<CrmLead>:
+    [
+        CrmLead(id: 1, name: "Acme Cafe", account: "Acme", contact: "Mina", stage: "new", value: 120000, next_action: "call"),
+        CrmLead(id: 2, name: "North Hotel", account: "North Hotel", contact: "Jun", stage: "quote", value: 420000, next_action: "send quote"),
+        CrmLead(id: 3, name: "City Office", account: "City Office", contact: "Ara", stage: "won", value: 250000, next_action: "handoff")
+    ]
+
+fn sample_quotes() -> List<CrmQuote>:
+    [
+        CrmQuote(id: 1, lead_id: 2, amount: 420000, approved: false),
+        CrmQuote(id: 2, lead_id: 3, amount: 250000, approved: true)
+    ]
+
+fn sample_reservations() -> List<Reservation>:
+    [
+        Reservation(id: 1, resource: "meeting room A", kind: "meeting", capacity: 10, booked: 6, status: "open", deposit: 0),
+        Reservation(id: 2, resource: "hotel room 301", kind: "hotel room", capacity: 1, booked: 0, status: "open", deposit: 0),
+        Reservation(id: 3, resource: "bakery table 4", kind: "restaurant", capacity: 4, booked: 2, status: "open", deposit: 2000)
+    ]
+
+fn sample_sales() -> List<Sale>:
+    [
+        Sale(id: 1, channel: "online shop", subtotal: 10000, tax: 1000, paid: true, status: "paid", audit_note: "card"),
+        Sale(id: 2, channel: "unmanned shop", subtotal: 7000, tax: 700, paid: true, status: "paid", audit_note: "kiosk"),
+        Sale(id: 3, channel: "restaurant coffee meal bakery", subtotal: 15000, tax: 1500, paid: false, status: "ready", audit_note: "counter"),
+        Sale(id: 4, channel: "auction", subtotal: 30000, tax: 3000, paid: false, status: "won", audit_note: "bid close"),
+        Sale(id: 5, channel: "retail shop", subtotal: 22000, tax: 2200, paid: true, status: "paid", audit_note: "pos")
+    ]
+
+fn erp_has_lane(name: text) -> bool:
+    for feature in erp_features():
+        if feature.lane == name:
+            return true
+    false
+
+fn lead_pipeline_value(leads: List<CrmLead>) -> i64:
+    var total = 0
+    for lead in leads:
+        if lead.stage != "won":
+            total = total + lead.value
+    total
+
+fn open_lead_count(leads: List<CrmLead>) -> i64:
+    var count = 0
+    for lead in leads:
+        if lead.stage != "won":
+            count = count + 1
+    count
+
+fn advance_lead(lead: CrmLead, stage: text, next_action: text) -> CrmLead:
+    CrmLead(id: lead.id, name: lead.name, account: lead.account, contact: lead.contact, stage: stage, value: lead.value, next_action: next_action)
+
+fn approved_quote_total(quotes: List<CrmQuote>) -> i64:
+    var total = 0
+    for quote in quotes:
+        if quote.approved:
+            total = total + quote.amount
+    total
+
+fn reservation_can_book(reservation: Reservation, seats: i64) -> bool:
+    reservation.status == "open" and seats > 0 and reservation.booked + seats <= reservation.capacity
+
+fn book_reservation(reservation: Reservation, seats: i64) -> Reservation:
+    assert reservation_can_book(reservation, seats)
+    Reservation(
+        id: reservation.id,
+        resource: reservation.resource,
+        kind: reservation.kind,
+        capacity: reservation.capacity,
+        booked: reservation.booked + seats,
+        status: reservation.status,
+        deposit: reservation.deposit
+    )
+
+fn hold_reservation(reservation: Reservation, seats: i64, deposit: i64) -> Reservation:
+    assert reservation_can_book(reservation, seats)
+    Reservation(
+        id: reservation.id,
+        resource: reservation.resource,
+        kind: reservation.kind,
+        capacity: reservation.capacity,
+        booked: reservation.booked + seats,
+        status: "held",
+        deposit: deposit
+    )
+
+fn cancel_reservation(reservation: Reservation) -> Reservation:
+    Reservation(
+        id: reservation.id,
+        resource: reservation.resource,
+        kind: reservation.kind,
+        capacity: reservation.capacity,
+        booked: 0,
+        status: "cancelled",
+        deposit: 0
+    )
+
+fn no_show_reservation(reservation: Reservation) -> Reservation:
+    Reservation(
+        id: reservation.id,
+        resource: reservation.resource,
+        kind: reservation.kind,
+        capacity: reservation.capacity,
+        booked: reservation.booked,
+        status: "no-show",
+        deposit: reservation.deposit
+    )
+
+fn open_reservation_slots(reservations: List<Reservation>) -> i64:
+    var total = 0
+    for reservation in reservations:
+        if reservation.status == "open":
+            total = total + reservation.capacity - reservation.booked
+    total
+
+fn sale_total(sale: Sale) -> i64:
+    sale.subtotal + sale.tax
+
+fn mark_sale_paid(sale: Sale) -> Sale:
+    Sale(
+        id: sale.id,
+        channel: sale.channel,
+        subtotal: sale.subtotal,
+        tax: sale.tax,
+        paid: true,
+        status: "paid",
+        audit_note: sale.audit_note
+    )
+
+fn unpaid_sales_total(sales: List<Sale>) -> i64:
+    var total = 0
+    for sale in sales:
+        if not sale.paid:
+            total = total + sale_total(sale)
+    total
+
+fn sales_channel_count(sales: List<Sale>) -> i64:
+    var count = 0
+    for sale in sales:
+        if sale.channel.len() > 0:
+            count = count + 1
+    count
+
+fn payment_audit_count(sales: List<Sale>) -> i64:
+    var count = 0
+    for sale in sales:
+        if sale.audit_note.len() > 0:
+            count = count + 1
+    count
+
+fn easy_mode_dashboard() -> text:
+    easy_mode_dashboard_for(sample_leads(), sample_reservations(), sample_sales())
+
+fn pro_mode_dashboard() -> text:
+    pro_mode_dashboard_for(sample_leads(), sample_reservations(), sample_sales())
+
+fn easy_mode_dashboard_for(leads: List<CrmLead>, reservations: List<Reservation>, sales: List<Sale>) -> text:
+    "Easy ERP: follow {open_lead_count(leads)} open leads, book {open_reservation_slots(reservations)} open slots, collect {unpaid_sales_total(sales)} unpaid"
+
+fn pro_mode_dashboard_for(leads: List<CrmLead>, reservations: List<Reservation>, sales: List<Sale>) -> text:
+    "Pro ERP: pipeline={lead_pipeline_value(leads)}, approved_quotes={approved_quote_total(sample_quotes())}, reservation_open_slots={open_reservation_slots(reservations)}, unpaid_sales={unpaid_sales_total(sales)}, selling_channels={sales_channel_count(sales)}, payment_audits={payment_audit_count(sales)}"
+
+fn render_interface(mode: text) -> text:
+    if mode == "easy":
+        return easy_mode_dashboard()
+    if mode == "pro":
+        return pro_mode_dashboard()
+    erp_feature_summary() + "\n" + easy_mode_dashboard() + "\n" + pro_mode_dashboard()
+
+fn main():
+    assert erp_feature_count() == 3
+    assert erp_has_lane("crm")
+    assert erp_has_lane("reservation")
+    assert erp_has_lane("selling")
+    assert lead_pipeline_value(sample_leads()) == 540000
+    assert open_lead_count(sample_leads()) == 2
+    assert advance_lead(sample_leads()[0], "quote", "send quote").stage == "quote"
+    assert approved_quote_total(sample_quotes()) == 250000
+    assert open_reservation_slots(sample_reservations()) == 7
+    assert reservation_can_book(sample_reservations()[0], 4)
+    assert not reservation_can_book(sample_reservations()[0], 5)
+    assert book_reservation(sample_reservations()[0], 4).booked == 10
+    assert hold_reservation(sample_reservations()[1], 1, 10000).status == "held"
+    assert cancel_reservation(sample_reservations()[0]).status == "cancelled"
+    assert no_show_reservation(sample_reservations()[2]).status == "no-show"
+    assert unpaid_sales_total(sample_sales()) == 49500
+    assert mark_sale_paid(sample_sales()[3]).paid
+    assert sales_channel_count(sample_sales()) == 5
+    assert payment_audit_count(sample_sales()) == 5
+    assert easy_mode_dashboard().contains("Easy ERP")
+    assert pro_mode_dashboard().contains("pipeline=540000")
+    assert render_interface("easy").starts_with("Easy ERP")
+    assert render_interface("pro").starts_with("Pro ERP")
+    val args = rt_cli_get_args()
+    if args.len() > 2:
+        print render_interface(args[2])
+    else:
+        print render_interface("all")
