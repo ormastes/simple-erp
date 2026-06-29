@@ -63,6 +63,27 @@ class StoreOrder:
     qty: i64
     paid: bool
 
+class TenantContext:
+    id: text
+    name: text
+
+class ErpSession:
+    token: text
+    user_id: i64
+    tenant_id: text
+    active: bool
+
+class LedgerEntry:
+    idempotency_key: text
+    tenant_id: text
+    debit_account: text
+    credit_account: text
+    amount: i64
+
+class RecoveryCheck:
+    name: text
+    passed: bool
+
 fn erp_features() -> List<ErpFeature>:
     [
         ErpFeature(
@@ -138,6 +159,29 @@ fn sample_orders() -> List<StoreOrder>:
         StoreOrder(id: 3, sku: "ROOM", qty: 2, paid: true)
     ]
 
+fn sample_tenant() -> TenantContext:
+    TenantContext(id: "tenant-simple-demo", name: "Simple Demo")
+
+fn sample_sessions() -> List<ErpSession>:
+    [
+        ErpSession(token: "sess-admin", user_id: 1, tenant_id: "tenant-simple-demo", active: true),
+        ErpSession(token: "sess-expired", user_id: 2, tenant_id: "tenant-simple-demo", active: false)
+    ]
+
+fn sample_ledger() -> List<LedgerEntry>:
+    [
+        LedgerEntry(idempotency_key: "sale-1", tenant_id: "tenant-simple-demo", debit_account: "cash", credit_account: "sales", amount: 11000),
+        LedgerEntry(idempotency_key: "stock-coffee-1", tenant_id: "tenant-simple-demo", debit_account: "cost_of_goods", credit_account: "inventory", amount: 500),
+        LedgerEntry(idempotency_key: "reservation-deposit-3", tenant_id: "tenant-simple-demo", debit_account: "cash", credit_account: "deposits", amount: 2000)
+    ]
+
+fn sample_recovery_checks() -> List<RecoveryCheck>:
+    [
+        RecoveryCheck(name: "backup-written", passed: true),
+        RecoveryCheck(name: "restore-readable", passed: true),
+        RecoveryCheck(name: "ledger-replay-balanced", passed: true)
+    ]
+
 fn erp_has_lane(name: text) -> bool:
     for feature in erp_features():
         if feature.lane == name:
@@ -156,6 +200,16 @@ fn role_can(role: text, action: text) -> bool:
 fn user_can(user: ErpUser, action: text) -> bool:
     role_can(user.role, action)
 
+fn active_session_count(sessions: List<ErpSession>) -> i64:
+    var count = 0
+    for session in sessions:
+        if session.active:
+            count = count + 1
+    count
+
+fn session_valid(session: ErpSession, tenant: TenantContext, user: ErpUser) -> bool:
+    session.active and session.tenant_id == tenant.id and session.user_id == user.id and session.token.len() > 0
+
 fn audit(user_name: text, action: text, target: text, allowed: bool) -> AuditEvent:
     AuditEvent(user_name: user_name, action: action, target: target, allowed: allowed)
 
@@ -173,6 +227,46 @@ fn validate_sale(sale: Sale) -> bool:
 
 fn production_control_summary() -> text:
     "Production controls: rbac=3 roles, validation=crm/reservation/sale, audit=enabled, inventory=3 skus, fulfillment=paid-stock"
+
+fn ledger_entry_valid(entry: LedgerEntry, tenant: TenantContext) -> bool:
+    entry.idempotency_key.len() > 0 and entry.tenant_id == tenant.id and entry.debit_account.len() > 0 and entry.credit_account.len() > 0 and entry.debit_account != entry.credit_account and valid_money(entry.amount)
+
+fn ledger_has_key(entries: List<LedgerEntry>, key: text) -> bool:
+    for entry in entries:
+        if entry.idempotency_key == key:
+            return true
+    false
+
+fn ledger_accepts_new(entries: List<LedgerEntry>, entry: LedgerEntry, tenant: TenantContext) -> bool:
+    ledger_entry_valid(entry, tenant) and not ledger_has_key(entries, entry.idempotency_key)
+
+fn ledger_total_amount(entries: List<LedgerEntry>) -> i64:
+    var total = 0
+    for entry in entries:
+        total = total + entry.amount
+    total
+
+fn ledger_account_balance(entries: List<LedgerEntry>, account: text) -> i64:
+    var balance = 0
+    for entry in entries:
+        if entry.debit_account == account:
+            balance = balance + entry.amount
+        if entry.credit_account == account:
+            balance = balance - entry.amount
+    balance
+
+fn recovery_passed_count(checks: List<RecoveryCheck>) -> i64:
+    var count = 0
+    for check in checks:
+        if check.passed:
+            count = count + 1
+    count
+
+fn recovery_ready(checks: List<RecoveryCheck>) -> bool:
+    recovery_passed_count(checks) == checks.len()
+
+fn production_recovery_summary() -> text:
+    "Production recovery: tenant={sample_tenant().id}, active_sessions={active_session_count(sample_sessions())}, ledger_entries={sample_ledger().len()}, ledger_total={ledger_total_amount(sample_ledger())}, idempotency=pass, recovery={recovery_passed_count(sample_recovery_checks())} checks"
 
 fn lead_pipeline_value(leads: List<CrmLead>) -> i64:
     var total = 0
@@ -344,6 +438,8 @@ fn main():
     assert user_can(sample_users()[0], "ledger.close")
     assert user_can(sample_users()[1], "sale.write")
     assert not user_can(sample_users()[2], "sale.write")
+    assert active_session_count(sample_sessions()) == 1
+    assert session_valid(sample_sessions()[0], sample_tenant(), sample_users()[0])
     assert audit("Mina", "sale.write", "sale:3", true).allowed
     assert validate_lead(sample_leads()[0])
     assert validate_reservation(sample_reservations()[0])
@@ -365,9 +461,16 @@ fn main():
     assert payment_audit_count(sample_sales()) == 5
     assert inventory_available_total(sample_inventory()) == 141
     assert fulfillable_order_count(sample_orders(), sample_inventory()) == 2
+    assert ledger_entry_valid(sample_ledger()[0], sample_tenant())
+    assert not ledger_accepts_new(sample_ledger(), sample_ledger()[0], sample_tenant())
+    assert ledger_accepts_new(sample_ledger(), LedgerEntry(idempotency_key: "sale-99", tenant_id: "tenant-simple-demo", debit_account: "cash", credit_account: "sales", amount: 900), sample_tenant())
+    assert ledger_total_amount(sample_ledger()) == 13500
+    assert ledger_account_balance(sample_ledger(), "cash") == 13000
+    assert recovery_ready(sample_recovery_checks())
     assert easy_mode_dashboard().contains("Easy ERP")
     assert pro_mode_dashboard().contains("pipeline=540000")
     assert production_control_summary().contains("audit=enabled")
+    assert production_recovery_summary().contains("idempotency=pass")
     assert render_interface("easy").starts_with("Easy ERP")
     assert render_interface("pro").starts_with("Pro ERP")
     val args = rt_cli_get_args()
@@ -375,3 +478,4 @@ fn main():
         print render_interface(args[2])
     else:
         print render_interface("all")
+        print production_recovery_summary()

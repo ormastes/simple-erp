@@ -10,6 +10,8 @@ stage movement, reservation booking/cancel/no-show, selling payment totals, and
 easy/pro dashboard summaries.
 It now also includes production-core control examples for RBAC, validation,
 audit events, inventory availability, and paid-stock fulfillment.
+The latest slice adds tenant/session checks, idempotent ledger entry rules,
+account balance math, and recovery checks.
 
 Run:
 

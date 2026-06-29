@@ -12,6 +12,21 @@
 - `AuditEvent`: user, action, target, and authorization result.
 - `InventoryItem`: SKU, display name, on-hand count, and reserved count.
 - `StoreOrder`: order id, SKU, quantity, and paid state.
+- `TenantContext`: tenant id and display name.
+- `ErpSession`: token, user id, tenant id, and active state.
+- `LedgerEntry`: idempotency key, tenant id, debit account, credit account, and
+  amount.
+- `RecoveryCheck`: named backup/restore/replay check and pass/fail state.
+
+## Production Slice
+
+The production slice keeps a narrow shape:
+
+- tenant-aware sessions decide who can write;
+- append-only ledgers record every stock, sales, reservation, and payment change;
+- idempotency keys prevent duplicate appends from double counting;
+- balance checks derive from ledger history rather than mutable counters;
+- backup and restore drills must prove the restored store matches expected balances.
 
 ## Implemented Workflows
 
@@ -27,6 +42,10 @@
 - Audit events record controlled actions.
 - Inventory availability subtracts reserved stock, and fulfillment requires paid
   orders with enough available stock.
+- Active session checks require matching tenant/user context.
+- Ledger writes reject duplicate idempotency keys and derive account balances
+  from append-only entries.
+- Recovery readiness requires every backup/restore/replay check to pass.
 
 ## Production Roadmap
 
@@ -34,15 +53,17 @@
    write path.
 2. Put validation and audit on every state change so bad input and untracked
    writes fail fast.
-3. Introduce persistence with a simple repository layer and append-only ledgers
-   for inventory, orders, payments, and reservation changes.
+3. Introduce append-only ledgers with idempotency keys and balance checks for
+   inventory, orders, payments, and reservation changes.
 4. Connect CRM, store, and reservation actions to the shared ledger and audit
    path.
-5. Add security hardening: least privilege, secret handling, tamper-evident
+5. Add backup/restore verification that replays ledger state and checks
+   expected balances after restore.
+6. Add security hardening: least privilege, secret handling, tamper-evident
    audit records, and retention rules.
-6. Add operations: health checks, logs, metrics, backups, restore drills, and
-   admin visibility.
-7. Expand tests last, with permission, recovery, and invalid-input scenarios
+7. Add operations: health checks, logs, metrics, admin visibility, and
+   recovery evidence.
+8. Expand tests last, with permission, recovery, and invalid-input scenarios
    for each lane.
 
 ## Design Notes
@@ -53,5 +74,7 @@
   shape.
 - Treat inventory and order state as ledgered facts rather than mutable ad hoc
   counters.
+- Keep restore verification explicit: a restore is only good if the replayed
+  balances match the pre-backup ledger totals.
 - Keep the current in-memory example intact until the production slice needs a
   durable store.
