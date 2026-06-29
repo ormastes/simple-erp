@@ -8,6 +8,8 @@ Example planning module for a Simple ERP with two operator modes:
 Current scope is an in-memory Simple implementation: feature catalog, CRM lead
 stage movement, reservation booking/cancel/no-show, selling payment totals, and
 easy/pro dashboard summaries.
+It now also includes production-core control examples for RBAC, validation,
+audit events, inventory availability, and paid-stock fulfillment.
 
 Run:
 

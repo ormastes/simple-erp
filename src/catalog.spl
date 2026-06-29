@@ -40,6 +40,29 @@ class Sale:
     status: text
     audit_note: text
 
+class ErpUser:
+    id: i64
+    name: text
+    role: text
+
+class AuditEvent:
+    user_name: text
+    action: text
+    target: text
+    allowed: bool
+
+class InventoryItem:
+    sku: text
+    name: text
+    on_hand: i64
+    reserved: i64
+
+class StoreOrder:
+    id: i64
+    sku: text
+    qty: i64
+    paid: bool
+
 fn erp_features() -> List<ErpFeature>:
     [
         ErpFeature(
@@ -94,11 +117,62 @@ fn sample_sales() -> List<Sale>:
         Sale(id: 5, channel: "retail shop", subtotal: 22000, tax: 2200, paid: true, status: "paid", audit_note: "pos")
     ]
 
+fn sample_users() -> List<ErpUser>:
+    [
+        ErpUser(id: 1, name: "Owner", role: "admin"),
+        ErpUser(id: 2, name: "Mina", role: "operator"),
+        ErpUser(id: 3, name: "Jae", role: "auditor")
+    ]
+
+fn sample_inventory() -> List<InventoryItem>:
+    [
+        InventoryItem(sku: "COFFEE", name: "Coffee beans", on_hand: 120, reserved: 20),
+        InventoryItem(sku: "MEAL", name: "Meal kit", on_hand: 40, reserved: 5),
+        InventoryItem(sku: "ROOM", name: "Room service bundle", on_hand: 8, reserved: 2)
+    ]
+
+fn sample_orders() -> List<StoreOrder>:
+    [
+        StoreOrder(id: 1, sku: "COFFEE", qty: 5, paid: true),
+        StoreOrder(id: 2, sku: "MEAL", qty: 6, paid: false),
+        StoreOrder(id: 3, sku: "ROOM", qty: 2, paid: true)
+    ]
+
 fn erp_has_lane(name: text) -> bool:
     for feature in erp_features():
         if feature.lane == name:
             return true
     false
+
+fn role_can(role: text, action: text) -> bool:
+    if role == "admin":
+        return true
+    if role == "operator":
+        return action == "crm.write" or action == "reservation.write" or action == "sale.write"
+    if role == "auditor":
+        return action == "audit.read" or action == "report.read"
+    false
+
+fn user_can(user: ErpUser, action: text) -> bool:
+    role_can(user.role, action)
+
+fn audit(user_name: text, action: text, target: text, allowed: bool) -> AuditEvent:
+    AuditEvent(user_name: user_name, action: action, target: target, allowed: allowed)
+
+fn valid_money(amount: i64) -> bool:
+    amount >= 0
+
+fn validate_lead(lead: CrmLead) -> bool:
+    lead.id > 0 and lead.name.len() > 0 and lead.account.len() > 0 and lead.contact.len() > 0 and valid_money(lead.value)
+
+fn validate_reservation(reservation: Reservation) -> bool:
+    reservation.id > 0 and reservation.resource.len() > 0 and reservation.capacity >= 0 and reservation.booked >= 0 and reservation.booked <= reservation.capacity and valid_money(reservation.deposit)
+
+fn validate_sale(sale: Sale) -> bool:
+    sale.id > 0 and sale.channel.len() > 0 and valid_money(sale.subtotal) and valid_money(sale.tax) and sale.audit_note.len() > 0
+
+fn production_control_summary() -> text:
+    "Production controls: rbac=3 roles, validation=crm/reservation/sale, audit=enabled, inventory=3 skus, fulfillment=paid-stock"
 
 fn lead_pipeline_value(leads: List<CrmLead>) -> i64:
     var total = 0
@@ -215,6 +289,34 @@ fn payment_audit_count(sales: List<Sale>) -> i64:
             count = count + 1
     count
 
+fn inventory_available(item: InventoryItem) -> i64:
+    item.on_hand - item.reserved
+
+fn inventory_available_total(items: List<InventoryItem>) -> i64:
+    var total = 0
+    for item in items:
+        total = total + inventory_available(item)
+    total
+
+fn find_inventory(items: List<InventoryItem>, sku: text) -> InventoryItem:
+    for item in items:
+        if item.sku == sku:
+            return item
+    InventoryItem(sku: "", name: "", on_hand: 0, reserved: 0)
+
+fn order_can_fulfill(order: StoreOrder, items: List<InventoryItem>) -> bool:
+    if not order.paid:
+        return false
+    val item = find_inventory(items, order.sku)
+    item.sku.len() > 0 and order.qty > 0 and inventory_available(item) >= order.qty
+
+fn fulfillable_order_count(orders: List<StoreOrder>, items: List<InventoryItem>) -> i64:
+    var count = 0
+    for order in orders:
+        if order_can_fulfill(order, items):
+            count = count + 1
+    count
+
 fn easy_mode_dashboard() -> text:
     easy_mode_dashboard_for(sample_leads(), sample_reservations(), sample_sales())
 
@@ -225,20 +327,27 @@ fn easy_mode_dashboard_for(leads: List<CrmLead>, reservations: List<Reservation>
     "Easy ERP: follow {open_lead_count(leads)} open leads, book {open_reservation_slots(reservations)} open slots, collect {unpaid_sales_total(sales)} unpaid"
 
 fn pro_mode_dashboard_for(leads: List<CrmLead>, reservations: List<Reservation>, sales: List<Sale>) -> text:
-    "Pro ERP: pipeline={lead_pipeline_value(leads)}, approved_quotes={approved_quote_total(sample_quotes())}, reservation_open_slots={open_reservation_slots(reservations)}, unpaid_sales={unpaid_sales_total(sales)}, selling_channels={sales_channel_count(sales)}, payment_audits={payment_audit_count(sales)}"
+    "Pro ERP: pipeline={lead_pipeline_value(leads)}, approved_quotes={approved_quote_total(sample_quotes())}, reservation_open_slots={open_reservation_slots(reservations)}, unpaid_sales={unpaid_sales_total(sales)}, selling_channels={sales_channel_count(sales)}, payment_audits={payment_audit_count(sales)}, inventory_available={inventory_available_total(sample_inventory())}, fulfillable_orders={fulfillable_order_count(sample_orders(), sample_inventory())}"
 
 fn render_interface(mode: text) -> text:
     if mode == "easy":
         return easy_mode_dashboard()
     if mode == "pro":
         return pro_mode_dashboard()
-    erp_feature_summary() + "\n" + easy_mode_dashboard() + "\n" + pro_mode_dashboard()
+    erp_feature_summary() + "\n" + easy_mode_dashboard() + "\n" + pro_mode_dashboard() + "\n" + production_control_summary()
 
 fn main():
     assert erp_feature_count() == 3
     assert erp_has_lane("crm")
     assert erp_has_lane("reservation")
     assert erp_has_lane("selling")
+    assert user_can(sample_users()[0], "ledger.close")
+    assert user_can(sample_users()[1], "sale.write")
+    assert not user_can(sample_users()[2], "sale.write")
+    assert audit("Mina", "sale.write", "sale:3", true).allowed
+    assert validate_lead(sample_leads()[0])
+    assert validate_reservation(sample_reservations()[0])
+    assert validate_sale(sample_sales()[0])
     assert lead_pipeline_value(sample_leads()) == 540000
     assert open_lead_count(sample_leads()) == 2
     assert advance_lead(sample_leads()[0], "quote", "send quote").stage == "quote"
@@ -254,8 +363,11 @@ fn main():
     assert mark_sale_paid(sample_sales()[3]).paid
     assert sales_channel_count(sample_sales()) == 5
     assert payment_audit_count(sample_sales()) == 5
+    assert inventory_available_total(sample_inventory()) == 141
+    assert fulfillable_order_count(sample_orders(), sample_inventory()) == 2
     assert easy_mode_dashboard().contains("Easy ERP")
     assert pro_mode_dashboard().contains("pipeline=540000")
+    assert production_control_summary().contains("audit=enabled")
     assert render_interface("easy").starts_with("Easy ERP")
     assert render_interface("pro").starts_with("Pro ERP")
     val args = rt_cli_get_args()
