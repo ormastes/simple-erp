@@ -12,7 +12,7 @@ parity, and expose health signals without turning into a platform project.
 | 1. Identity hardening | auth, sessions, tenant context, RBAC, expiry | Every request resolves actor, tenant, and permission; expired sessions cannot write |
 | 2. Ledger chain | append-only ledgers, idempotency keys, tamper-evident hashes | Writes are append-only; duplicate submits do not double count; each entry links to the previous one |
 | 3. Redaction + audit | input validation, secret redaction, audit trail | Bad input is rejected before write paths; secrets do not appear in logs, exports, or restore evidence |
-| 4. Persistence | durable stores for users, customers, orders, reservations, inventory, audit | Data survives restart; read models rebuild from ledger, audit, and chain history |
+| 4. Persistence | schema versions, migrations, durable stores for users, customers, orders, reservations, inventory, audit | Data survives restart; read models rebuild from ledger, audit, snapshots, and chain history |
 | 5. Recovery parity | backup/restore verification, restore drill, parity checks | A restored copy matches expected balances and chain heads and can resume normal writes safely |
 | 6. Operations health | liveness/readiness, restore freshness, ledger integrity, redaction checks | Operators can tell healthy, degraded, and unsafe states from one shared health surface |
 | 7. Inventory + order ledger | stock ledger, sales ledger, payments, adjustments | Every sale and stock movement is traceable from source event to final balance |
@@ -41,5 +41,6 @@ parity, and expose health signals without turning into a platform project.
 2. Add the tamper-evident ledger chain with idempotency and balance checks.
 3. Add validation, audit, and secret redaction on all write operations.
 4. Introduce durable storage with restore parity verification and replay.
-5. Add operational health checks before broadening scope.
-6. Connect CRM, store, and reservation flows to the same transaction rules.
+5. Add schema/migration and snapshot parity checks before broadening scope.
+6. Add operational health checks before broadening scope.
+7. Connect CRM, store, and reservation flows to the same transaction rules.

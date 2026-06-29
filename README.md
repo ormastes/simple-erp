@@ -14,6 +14,8 @@ The latest slice adds tenant/session checks, idempotent ledger entry rules,
 account balance math, and recovery checks.
 Security/ops evidence now includes a tamper-evident audit chain, secret
 redaction, health checks, and restore parity.
+Persistence boundary evidence includes schema versioning, migration status,
+repository snapshots, and restore/snapshot parity.
 
 Run:
 

@@ -22,7 +22,7 @@ platform concerns.
   selection.
 - Shared core: auth/RBAC, session expiry, tenant context, validation, redaction,
   audit, persistence, idempotent append-only ledgers, tamper-evident chains,
-  health probes, and balance checks.
+  schema migrations, repository snapshots, health probes, and balance checks.
 - Domain lanes: CRM, store/commerce, and reservation rules built on the shared
   core.
 - Easy interface: one operator summary for open leads, open slots, and unpaid

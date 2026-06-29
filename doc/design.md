@@ -21,6 +21,9 @@
   for example-level tamper evidence.
 - `SecretRedaction`: secret class, redaction rule, and output scope.
 - `HealthCheck`: name, status, observed time, and freshness window.
+- `RepositorySnapshot`: schema version, tenant id, domain counts, ledger count,
+  and chain head.
+- `MigrationStep`: schema version, migration name, and applied state.
 - `RecoveryCheck`: named backup/restore/replay/parity check and pass/fail
   state.
 
@@ -60,6 +63,10 @@ The production slice keeps a narrow shape:
   trail.
 - Recovery readiness requires every backup/restore/replay/parity check to pass.
 - Health checks stay read-only and report restore freshness and chain integrity.
+- Repository snapshots expose the current schema, tenant, domain counts, ledger
+  count, and audit-chain head.
+- Migration checks require every step to be applied and the final version to
+  match the current schema.
 
 ## Production Roadmap
 

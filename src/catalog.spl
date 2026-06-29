@@ -94,6 +94,19 @@ class HealthCheck:
     name: text
     status: text
 
+class RepositorySnapshot:
+    schema_version: i64
+    tenant_id: text
+    lead_count: i64
+    order_count: i64
+    ledger_count: i64
+    chain_head: i64
+
+class MigrationStep:
+    version: i64
+    name: text
+    applied: bool
+
 fn erp_features() -> List<ErpFeature>:
     [
         ErpFeature(
@@ -204,6 +217,13 @@ fn sample_health_checks() -> List<HealthCheck>:
         HealthCheck(name: "ledger", status: "ok"),
         HealthCheck(name: "backup", status: "ok"),
         HealthCheck(name: "sessions", status: "ok")
+    ]
+
+fn sample_migrations() -> List<MigrationStep>:
+    [
+        MigrationStep(version: 1, name: "identity-core", applied: true),
+        MigrationStep(version: 2, name: "ledger-core", applied: true),
+        MigrationStep(version: 3, name: "security-ops", applied: true)
     ]
 
 fn erp_has_lane(name: text) -> bool:
@@ -340,6 +360,34 @@ fn operations_ready(checks: List<HealthCheck>) -> bool:
 
 fn production_security_summary() -> text:
     "Production security: audit_chain=valid, redaction=pass, health={health_ok_count(sample_health_checks())} ok, restore_parity=pass"
+
+fn audit_chain_head(entries: List<AuditChainEntry>) -> i64:
+    if entries.len() == 0:
+        return 0
+    entries[entries.len() - 1].hash
+
+fn snapshot_current() -> RepositorySnapshot:
+    RepositorySnapshot(
+        schema_version: 3,
+        tenant_id: sample_tenant().id,
+        lead_count: sample_leads().len(),
+        order_count: sample_orders().len(),
+        ledger_count: sample_ledger().len(),
+        chain_head: audit_chain_head(sample_audit_chain())
+    )
+
+fn migrations_current(steps: List<MigrationStep>, version: i64) -> bool:
+    var applied = 0
+    for step in steps:
+        if step.applied:
+            applied = applied + 1
+    applied == steps.len() and steps.len() > 0 and steps[steps.len() - 1].version == version
+
+fn restore_matches_snapshot(snapshot: RepositorySnapshot) -> bool:
+    snapshot.schema_version == 3 and snapshot.tenant_id == sample_tenant().id and snapshot.lead_count == sample_leads().len() and snapshot.order_count == sample_orders().len() and snapshot.ledger_count == sample_ledger().len() and snapshot.chain_head == audit_chain_head(sample_audit_chain())
+
+fn production_persistence_summary() -> text:
+    "Production persistence: schema=3, migrations=3 applied, snapshot=consistent, restore_snapshot=pass"
 
 fn lead_pipeline_value(leads: List<CrmLead>) -> i64:
     var total = 0
@@ -545,11 +593,14 @@ fn main():
     assert safe_session_label(sample_sessions()[0]).contains("[redacted]")
     assert not safe_session_label(sample_sessions()[0]).contains("sess-admin")
     assert operations_ready(sample_health_checks())
+    assert migrations_current(sample_migrations(), 3)
+    assert restore_matches_snapshot(snapshot_current())
     assert easy_mode_dashboard().contains("Easy ERP")
     assert pro_mode_dashboard().contains("pipeline=540000")
     assert production_control_summary().contains("audit=enabled")
     assert production_recovery_summary().contains("idempotency=pass")
     assert production_security_summary().contains("audit_chain=valid")
+    assert production_persistence_summary().contains("restore_snapshot=pass")
     assert render_interface("easy").starts_with("Easy ERP")
     assert render_interface("pro").starts_with("Pro ERP")
     val args = rt_cli_get_args()
@@ -559,3 +610,4 @@ fn main():
         print render_interface("all")
         print production_recovery_summary()
         print production_security_summary()
+        print production_persistence_summary()

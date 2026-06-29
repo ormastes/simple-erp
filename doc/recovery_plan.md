@@ -15,6 +15,8 @@ chain.
 - Balance checks must derive from the ledger, not from ad hoc counters.
 - A backup is only valid if a restore can replay the ledger, match expected
   balances, and preserve the chain heads.
+- Snapshot parity must compare schema version, tenant id, domain counts, ledger
+  count, and chain head.
 - Secret redaction must survive backup, restore, and evidence review.
 - Recovery evidence must be understandable by operators and QA.
 
@@ -27,7 +29,8 @@ chain.
    other tracked totals.
 5. Confirm secrets stay redacted in logs, exports, and operator output.
 6. Compare restore results to the pre-backup expected values and health checks.
-7. Record the restore result and the actor that ran it.
+7. Compare restored snapshots against pre-backup snapshots.
+8. Record the restore result and the actor that ran it.
 
 ## Responsibilities
 
