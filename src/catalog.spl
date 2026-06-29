@@ -134,6 +134,10 @@ class WriteResult:
     audit_action: text
     ledger_key: text
 
+class ReadinessGate:
+    name: text
+    passed: bool
+
 fn erp_features() -> List<ErpFeature>:
     [
         ErpFeature(
@@ -267,6 +271,17 @@ fn sample_write_results() -> List<WriteResult>:
         guarded_sale_write(sample_sessions()[0], sample_tenant(), sample_users()[0], sample_sales()[0], LedgerEntry(idempotency_key: "sale-99", tenant_id: "tenant-simple-demo", debit_account: "cash", credit_account: "sales", amount: 900)),
         guarded_sale_write(sample_sessions()[1], sample_tenant(), sample_users()[1], sample_sales()[0], LedgerEntry(idempotency_key: "sale-100", tenant_id: "tenant-simple-demo", debit_account: "cash", credit_account: "sales", amount: 1000)),
         guarded_sale_write(sample_sessions()[0], sample_tenant(), sample_users()[2], sample_sales()[0], LedgerEntry(idempotency_key: "sale-101", tenant_id: "tenant-simple-demo", debit_account: "cash", credit_account: "sales", amount: 1000))
+    ]
+
+fn sample_readiness_gates() -> List<ReadinessGate>:
+    [
+        ReadinessGate(name: "identity", passed: session_valid(sample_sessions()[0], sample_tenant(), sample_users()[0])),
+        ReadinessGate(name: "rbac", passed: user_can(sample_users()[0], "ledger.close") and not user_can(sample_users()[2], "sale.write")),
+        ReadinessGate(name: "validation", passed: validate_lead(sample_leads()[0]) and validate_reservation(sample_reservations()[0]) and validate_sale(sample_sales()[0])),
+        ReadinessGate(name: "ledger", passed: ledger_total_amount(sample_ledger()) == 13500 and ledger_account_balance(sample_ledger(), "cash") == 13000),
+        ReadinessGate(name: "recovery", passed: recovery_ready(sample_recovery_checks()) and restore_matches_snapshot(snapshot_current())),
+        ReadinessGate(name: "security", passed: audit_chain_valid(sample_audit_chain()) and operations_ready(sample_health_checks())),
+        ReadinessGate(name: "writes", passed: allowed_write_count(sample_write_results()) == 3 and denied_write_count(sample_write_results()) == 2 and accepted_receipt_count(sample_write_requests()) == 3)
     ]
 
 fn erp_has_lane(name: text) -> bool:
@@ -527,6 +542,19 @@ fn denied_write_count(results: List<WriteResult>) -> i64:
 fn production_write_summary() -> text:
     "Production writes: guarded_writes={allowed_write_count(sample_write_results())} allowed, denied={denied_write_count(sample_write_results())}, receipts={accepted_receipt_count(sample_write_requests())}, gates=session+rbac+validation+audit+ledger"
 
+fn readiness_passed_count(gates: List<ReadinessGate>) -> i64:
+    var count = 0
+    for gate in gates:
+        if gate.passed:
+            count = count + 1
+    count
+
+fn production_ready(gates: List<ReadinessGate>) -> bool:
+    gates.len() > 0 and readiness_passed_count(gates) == gates.len()
+
+fn production_readiness_summary() -> text:
+    "Production readiness: gates={readiness_passed_count(sample_readiness_gates())}/{sample_readiness_gates().len()}, status=ready-for-next-hardening"
+
 fn lead_pipeline_value(leads: List<CrmLead>) -> i64:
     var total = 0
     for lead in leads:
@@ -738,6 +766,7 @@ fn main():
     assert guarded_sale_write(sample_sessions()[0], sample_tenant(), sample_users()[0], sample_sales()[0], sample_ledger()[0]).reason == "duplicate-or-invalid-ledger"
     assert accepted_receipt_count(sample_write_requests()) == 3
     assert write_receipt(sample_write_requests()[0], decide_write_request(sample_write_requests()[0], sample_sessions()[0], sample_tenant(), sample_users()[0])).status == "accepted"
+    assert production_ready(sample_readiness_gates())
     assert easy_mode_dashboard().contains("Easy ERP")
     assert pro_mode_dashboard().contains("pipeline=540000")
     assert production_control_summary().contains("audit=enabled")
@@ -745,6 +774,7 @@ fn main():
     assert production_security_summary().contains("audit_chain=valid")
     assert production_persistence_summary().contains("restore_snapshot=pass")
     assert production_write_summary().contains("guarded_writes=3")
+    assert production_readiness_summary().contains("gates=7/7")
     assert render_interface("easy").starts_with("Easy ERP")
     assert render_interface("pro").starts_with("Pro ERP")
     val args = rt_cli_get_args()
@@ -756,3 +786,4 @@ fn main():
         print production_security_summary()
         print production_persistence_summary()
         print production_write_summary()
+        print production_readiness_summary()

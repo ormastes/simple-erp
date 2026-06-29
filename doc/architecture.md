@@ -3,7 +3,7 @@
 
 This submodule starts as a small in-memory ERP example, but the production plan
 is to grow it into a shared-core ERP with three business lanes and one guarded
-write path.
+write path. The release gate lives in [`readiness_gate.md`](readiness_gate.md).
 
 - CRM: lead/account/contact writes, quote approval, stage movement, and next
   action.
@@ -15,6 +15,15 @@ write path.
   checks, and parity evidence.
 - Security/Ops: session expiry, secret redaction, tamper-evident audit/ledger
   chains, guarded-write reporting, and health checks.
+
+## Readiness Boundary
+
+- The shared core is ready for release only when one guarded write path covers
+  all lanes and no lane has an alternate acceptance rule.
+- The architecture is not production deployed while it still depends on the
+  in-memory example store.
+- Recovery and health are part of the release boundary, not separate after-the-fact concerns.
+- The documented gate, not team memory, decides whether the slice is releasable.
 
 ## Layers
 
@@ -52,3 +61,5 @@ write path.
   lane stays aligned with the ledger lane.
 - Reuse the parent repo restaurant/payment/database examples when the store,
   ledger, or durable storage slice grows beyond the example seed.
+- Stop at the documented readiness gate before calling the example production
+  deployed.

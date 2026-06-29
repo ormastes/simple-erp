@@ -20,6 +20,8 @@ Guarded write evidence now proves CRM, reservation, and sale write attempts
 pass through session, RBAC, validation, audit, and ledger/idempotency gates.
 Write requests also produce decisions and receipts so accepted/denied outcomes
 are explicit.
+Readiness evidence aggregates identity, RBAC, validation, ledger, recovery,
+security, and guarded-write gates for release handoff.
 
 Run:
 

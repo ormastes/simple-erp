@@ -1,6 +1,10 @@
 <!-- codex-design -->
 # Simple ERP Submodule Design
 
+The production readiness slice is defined by
+[`readiness_gate.md`](readiness_gate.md). This document explains the shape of
+the data and workflows that must satisfy that gate.
+
 ## Slice Records
 
 - `WriteRequest`: tenant id, session id, actor id, domain target, idempotency key,
@@ -9,6 +13,7 @@
   rejection reason.
 - `WriteReceipt`: request id, audit event id, ledger acceptance id, and result
   status.
+- `ReadinessGate`: gate name and pass/fail state for release handoff.
 - `ErpFeature`: lane id and easy/pro descriptions.
 - `CrmLead`: account, contact, stage, value, and next action.
 - `CrmQuote`: lead id, amount, and approval state.
@@ -52,6 +57,17 @@ The production guarded-write slice keeps a narrow shape:
   balances, chain heads, and acceptance history;
 - health checks must expose live, ready, degraded, and unsafe states.
 
+## Readiness Gate
+
+- The gate is passed only when the shared write path, redaction path, recovery
+  checks, and operator health views all agree.
+- Release is blocked if any lane invents its own permission, audit, or result
+  shape.
+- Release is blocked if restore parity, chain integrity, or backup freshness
+  cannot be demonstrated.
+- Release is blocked if the deployment still depends on the in-memory example
+  store instead of a durable production store.
+
 ## Slice Workflows
 
 - CRM writes require tenant/session context, RBAC, validation, audit event
@@ -74,6 +90,8 @@ The production guarded-write slice keeps a narrow shape:
   count, and audit-chain head.
 - Migration checks require every step to be applied and the final version to
   match the current schema.
+- Readiness checks aggregate identity, RBAC, validation, ledger, recovery,
+  security, and write-gate status before release handoff.
 
 ## Production Roadmap
 
@@ -109,3 +127,5 @@ The production guarded-write slice keeps a narrow shape:
   freshness is stale.
 - Keep the current in-memory example intact until the production slice needs a
   durable store.
+- Use the readiness gate as the release checklist, not as a separate approval
+  process per lane.

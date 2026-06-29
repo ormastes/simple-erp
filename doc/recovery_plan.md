@@ -4,7 +4,7 @@
 This plan covers the production recovery and ledger slice for the ERP example.
 It is intentionally narrow: verify that the system can survive restarts, reject
 duplicate writes, prove ledger balances after restore, and preserve the audit
-chain.
+chain. The release gate lives in [`readiness_gate.md`](readiness_gate.md).
 
 ## Goals
 
@@ -22,6 +22,8 @@ chain.
   count, and chain head.
 - Secret redaction must survive backup, restore, and evidence review.
 - Recovery evidence must be understandable by operators and QA.
+- Recovery evidence is a release blocker until it proves restore parity,
+  chain integrity, and redaction.
 
 ## Recovery Steps
 
@@ -46,6 +48,8 @@ chain.
 - Recovery Team: backup, restore, replay, parity, and verification.
 - QA Team: scenario coverage for retry, restore, duplicate-submit, and redaction
   cases.
+- Operations Team: restore freshness signals and readiness status after
+  recovery.
 
 ## Acceptance Checks
 
@@ -57,3 +61,5 @@ chain.
 - A backup without restore evidence is not treated as production ready.
 - Recovery failures stop release until the ledger parity issue is explained.
 - Health checks after restore must pass before the slice is considered ready.
+- A restore that cannot be traced back to the documented readiness gate is not
+  production ready.

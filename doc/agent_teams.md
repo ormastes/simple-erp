@@ -3,7 +3,8 @@
 
 This submodule is small enough to keep ownership obvious. The point is not to
 create a committee; the point is to keep the guarded-write slice stable while
-the CRM, reservation, and sale lanes grow.
+the CRM, reservation, and sale lanes grow. The release gate lives in
+[`readiness_gate.md`](readiness_gate.md).
 
 ## Team Map
 
@@ -17,7 +18,7 @@ the CRM, reservation, and sale lanes grow.
 | Recovery Team | backups, restore checks, ledger replay, parity verification | recovery drills, restore evidence, recovery runbooks | backup freshness, restore parity, ledger completeness |
 | Security Ops Team | secret redaction, safe error output, operator-facing health policy | redaction rules, audit-safe logs, safe exports | secret leakage, unsafe diagnostics, operator exposure |
 | Operations Team | metrics, logs, admin UX, health checks | health checks, dashboards, incident notes | observability, rollback, failure visibility, stale restore signals |
-| QA Team | tests and scenario coverage | unit, integration, permission, recovery scenarios | missing cases, regression risk, production readiness |
+| QA Team | tests and scenario coverage | unit, integration, permission, recovery scenarios | missing cases, regression risk, release-gate coverage |
 
 ## Ownership Rules
 
@@ -28,10 +29,14 @@ the CRM, reservation, and sale lanes grow.
   lane teams.
 - Lane teams may extend their own domain records, but they do not redefine
   permission policy, audit shape, acceptance rules, or result reporting.
+- The release gate is owned collectively, but each team must produce evidence
+  for the gate items it controls.
 - The Recovery Team owns backup/restore verification and ledger replay checks.
 - The Operations Team owns health reporting and incident visibility once the
   first durable store lands.
 - The Security Ops Team owns secret-safe output and redaction policy review.
+- QA owns the final release-gate check that proves the documented blockers are
+  absent.
 
 ## Handoff Order
 
@@ -42,4 +47,5 @@ the CRM, reservation, and sale lanes grow.
 4. Lane teams implement their CRM, reservation, and sale flows on top of those shared rules.
 5. Recovery Team proves backup and restore parity against ledger balances.
 6. Operations Team adds observability and incident reporting.
-7. QA Team closes the loop with scenario coverage across all lanes.
+7. QA Team closes the loop with scenario coverage across all lanes and the
+   readiness gate.

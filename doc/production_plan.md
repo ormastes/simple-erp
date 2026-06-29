@@ -2,10 +2,10 @@
 # Simple ERP Production Plan
 
 This plan keeps the submodule practical: ship the next production guarded-write
-slice for CRM, reservation, and sale writes. Every write must pass tenant and
-session resolution, RBAC, validation, audit event creation, idempotency,
-ledger acceptance, and result reporting without turning the example into a
-platform project.
+slice for CRM, reservation, and sale writes. The release gate lives in
+[`readiness_gate.md`](readiness_gate.md) and is the source of truth for what is
+ready, what blocks release, and what still prevents a real production
+deployment.
 
 ## Roadmap
 
@@ -19,7 +19,8 @@ platform project.
 | 6. Sale lane | sale, payment, adjustment writes | Sale writes use the same guard, audit, and ledger path as CRM and reservation |
 | 7. Recovery parity | backup/restore verification, restore drill, parity checks | A restored copy matches expected balances, audit history, and chain heads and can resume guarded writes safely |
 | 8. Operations health | liveness/readiness, restore freshness, ledger integrity, redaction checks | Operators can tell healthy, degraded, and unsafe states from one shared health surface |
-| 9. Tests | unit, integration, scenario, permission, recovery, ops | Each lane has repeatable coverage for tenant/session gate, RBAC, validation, idempotency, ledger acceptance, and result reporting |
+| 9. Tests | unit, integration, scenario, permission, recovery, ops | Each lane has repeatable coverage for the release gates and their blocking failures |
+| 10. Readiness gate | readiness checklist, release blockers, ownership, production blockers | One shared release gate tells the team when the example is ready and what still blocks deployment |
 
 ## Delivery Rules
 
@@ -34,6 +35,8 @@ platform project.
   defined.
 - Backup and restore checks are part of the production contract, not a later
   ops-only task.
+- Treat [`readiness_gate.md`](readiness_gate.md) as the release gate for this
+  slice.
 
 ## Near-Term Priority
 
@@ -44,3 +47,4 @@ platform project.
 5. Add schema/migration and snapshot parity checks before broadening scope.
 6. Add operational health checks before broadening scope.
 7. Connect CRM, reservation, and sale flows to the same guarded-write rules.
+8. Gate release on the readiness checklist instead of ad hoc team sign-off.
