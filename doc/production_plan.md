@@ -48,3 +48,14 @@ deployment.
 6. Add operational health checks before broadening scope.
 7. Connect CRM, reservation, and sale flows to the same guarded-write rules.
 8. Gate release on the readiness checklist instead of ad hoc team sign-off.
+
+## Status addendum (2026-07-03)
+
+Steps 1–6 of the roadmap are implemented on the shared guarded-write framework
+(`src/framework/guarded.spl` + lane registry), with market and restaurant
+lanes added beyond the original scope. Accounting posting, threshold+role
+approval, KPI reporting, and an HTML dashboard landed in the SAP-parity pass;
+durable event-log persistence, balance snapshots, indexed idempotency,
+per-tenant commit serialization, and org-as-data landed in the big-business
+pass (see `business_framework_guide.md`). Lane auto-posting and a real
+database-backed store remain the tracked next steps.
