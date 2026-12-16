@@ -1,0 +1,21 @@
+# Docs & Tests Migration Manifest (simple-erp)
+
+migration_metadata |key, value|
+    destination_repo, https://github.com/ormastes/simple-erp
+    donor_repo, https://github.com/ormastes/simple
+    donor_branch, release/1.0.0
+    donor_sha, 43fcf6a7f54b50da0b4b5405ade5cbcdb84efa13
+    migrated_at, 2026-12-16
+    added_docs, 13
+    added_tests, 6
+    skipped_already_present, 0
+
+folder_breakdown |category, top_folder, added_count, skipped_count|
+    doc, doc/01_research, 3, 0
+    doc, doc/02_requirements, 2, 0
+    doc, doc/03_plan, 2, 0
+    doc, doc/04_architecture, 1, 0
+    doc, doc/05_design, 2, 0
+    doc, doc/06_spec, 2, 0
+    doc, doc/07_guide, 1, 0
+    test, test/03_system, 6, 0
