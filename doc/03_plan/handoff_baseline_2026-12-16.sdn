@@ -1,0 +1,14 @@
+baseline:
+  destination_repo: https://github.com/ormastes/simple-erp
+  destination_branch: main
+  donor_repo: https://github.com/ormastes/simple
+  donor_branch: release/1.0.0
+  donor_commit: e4b3a8fa0fbc2dae61c081ce1db44860a0d17571
+  donor_path: examples/12_business/simple_erp
+  upstream_base_commit: 420d1b3d5ef6202b8e0807bd4c6d019d78a19176
+  tested_sdk: rc-1.0.0-rc.74
+  tested_target: linux-aarch64
+
+sdk_compile_proofs |label, source_path, exit_code, smf_sha256|
+  erp_leaf, src/dimensions/approval.spl, 0, dc748c18236590ee3db680af402152516f721a69d067682776c875f29b3b31d9
+  deliberate_fail, /tmp/repo-split-phase1-rest-20261216/proof-out/deliberate_fail.spl, 1, none

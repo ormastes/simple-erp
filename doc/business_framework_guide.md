@@ -1,3 +1,5 @@
+<!-- Provenance: donor_repo=https://github.com/ormastes/simple-erp donor_sha=420d1b3d5ef6202b8e0807bd4c6d019d78a19176 donor_path=doc/business_framework_guide.md -->
+
 # Guide: Business Suite Framework (in-repo)
 
 How to run, extend, and verify this suite. Paths are relative to the repo root

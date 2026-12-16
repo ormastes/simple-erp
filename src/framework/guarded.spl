@@ -41,13 +41,13 @@ struct WriteResult:
 # against the app's registered lanes (framework/registry.spl). ONE policy
 # source: changing a role or adding a business is a registration, not an edit
 # here.
-fn role_can_for(lanes: [LaneDef], role: text, action: text) -> bool:
+pub fn role_can_for(lanes: [LaneDef], role: text, action: text) -> bool:
     return org_role_can(default_roles(), lanes, role, action)
 
-fn role_can(role: text, action: text) -> bool:
+pub fn role_can(role: text, action: text) -> bool:
     return role_can_for(default_lanes(), role, action)
 
-fn session_valid(session: Session, tenant: Tenant, user: Actor) -> bool:
+pub fn session_valid(session: Session, tenant: Tenant, user: Actor) -> bool:
     return session.active and session.tenant_id == tenant.id and session.user_id == user.id and session.token.len() > 0
 
 fn key_used(used_keys: [text], key: text) -> bool:
@@ -62,7 +62,7 @@ fn denied(reason: text, action: text) -> WriteResult:
 # The shared gate, parameterized by the app's lane registry. `record_valid` is
 # the lane's domain validation verdict; `used_keys` is the set of
 # already-accepted idempotency keys.
-fn gate_write_for(lanes: [LaneDef], session: Session, tenant: Tenant, user: Actor, action: text, record_valid: bool, idempotency_key: text, used_keys: [text]) -> WriteResult:
+pub fn gate_write_for(lanes: [LaneDef], session: Session, tenant: Tenant, user: Actor, action: text, record_valid: bool, idempotency_key: text, used_keys: [text]) -> WriteResult:
     if !session_valid(session, tenant, user):
         return denied("invalid-session", action)
     if !role_can_for(lanes, user.role, action):
@@ -74,13 +74,13 @@ fn gate_write_for(lanes: [LaneDef], session: Session, tenant: Tenant, user: Acto
     return WriteResult { ok: true, reason: "accepted", audit_action: action, ledger_key: idempotency_key }
 
 # The stock-suite gate: the registry defaulted to this example's five lanes.
-fn gate_write(session: Session, tenant: Tenant, user: Actor, action: text, record_valid: bool, idempotency_key: text, used_keys: [text]) -> WriteResult:
+pub fn gate_write(session: Session, tenant: Tenant, user: Actor, action: text, record_valid: bool, idempotency_key: text, used_keys: [text]) -> WriteResult:
     return gate_write_for(default_lanes(), session, tenant, user, action, record_valid, idempotency_key, used_keys)
 
 # Approval overlay on the shared gate. Runs gate_write first; if it already
 # failed, that reason stands. Otherwise a large write (amount >= threshold) by a
 # non-approver (and non-admin) is held for approval rather than accepted.
-fn gate_write_with_approval(session: Session, tenant: Tenant, user: Actor, action: text, record_valid: bool, idempotency_key: text, used_keys: [text], amount_minor: i64, threshold_minor: i64, approver_role: text) -> WriteResult:
+pub fn gate_write_with_approval(session: Session, tenant: Tenant, user: Actor, action: text, record_valid: bool, idempotency_key: text, used_keys: [text], amount_minor: i64, threshold_minor: i64, approver_role: text) -> WriteResult:
     val base = gate_write(session, tenant, user, action, record_valid, idempotency_key, used_keys)
     if !base.ok:
         return base
