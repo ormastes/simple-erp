@@ -53,3 +53,13 @@ Registered via `erp_lanes()` (12 lanes, zero framework edits):
 
 - Reconciled from [`ormastes/simple`](https://github.com/ormastes/simple) `release/1.0.0` at commit `e4b3a8fa0fbc2dae61c081ce1db44860a0d17571` (all 13 lanes + 28 `ubs_test/*_spec.spl` files + `doc/business_framework_guide.md`).
 - Standalone SDK check (`rc-1.0.0-rc.74` `linux-aarch64`): `compile src/dimensions/approval.spl --format=smf` PASS (`exit 0`, `sha256: dc748c18236590ee3db680af402152516f721a69d067682776c875f29b3b31d9`); deliberate arity error -> `exit 1`.
+
+## Visual Gallery
+
+`1280x800` Pure-Simple Engine2D captures showing the 12-lane ERP Analytics & balanced General Ledger (`$38,350.00` debits = credits), RBAC Guarded Write gate, tabular financial numerals, and `studio_icon_catalog_v2` iconography across Liquid & Aqua themes (`>= 16.5:1` WCAG AAA body contrast).
+
+| Theme | Preview |
+|---|---|
+| **Liquid Dark** | ![Simple ERP Analytics Liquid Dark](doc/screenshots/erp_analytics_liquid_dark.png) |
+| **Aqua Light** | ![Simple ERP Analytics Aqua Light](doc/screenshots/erp_analytics_aqua_light.png) |
+
