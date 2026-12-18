@@ -3,7 +3,13 @@ package:
   name: simple-erp
   version: 0.1.0
   license: Apache-2.0
+  description: Unified business suite and ERP planning modules in Simple
   repository: https://github.com/ormastes/simple-erp
+  entrypoints:
+    - src/erp_suite.spl
+    - src/business_suite.spl
+    - src/dashboard_main.spl
+    - src/dimensions/approval.spl
   donor_repository: https://github.com/ormastes/simple
   donor_branch: release/1.0.0
   donor_commit: e4b3a8fa0fbc2dae61c081ce1db44860a0d17571
