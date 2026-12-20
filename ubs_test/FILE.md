@@ -1,7 +1,10 @@
 # test
 
-SPipe spec suite. Run with `bin/simple test examples/12_business/simple_erp/ubs_test/ --mode=interpreter` (from the
-project root with the seed driver set).
+Run the SPipe suite from this repository root with a Simple SDK on PATH.
+
+```sh
+simple test ubs_test/ --mode=interpreter
+```
 
 ## Allowed Entries
 - money_spec.spl

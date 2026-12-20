@@ -28,16 +28,21 @@ supported durable storage facade.
 Run:
 
 ```bash
-bin/simple test test/03_system/app/simple_erp/feature/ --mode=interpreter      # all 6 system specs
-bin/simple examples/12_business/simple_erp/src/catalog.spl easy
-bin/simple examples/12_business/simple_erp/src/catalog.spl pro
-bin/simple test examples/12_business/simple_erp/ubs_test/ --mode=interpreter   # kernel + 12-lane + report specs
-bin/simple examples/12_business/simple_erp/src/business_suite.spl              # 5-lane stock suite evidence
-bin/simple examples/12_business/simple_erp/src/erp_suite.spl                   # 12-lane open-source ERP baseline suite
-bin/simple examples/12_business/simple_erp/src/dashboard_main.spl              # HTML dashboard to stdout
-bin/simple examples/12_business/simple_erp/src/extension_demo.spl              # 6th business, zero framework edits
-bin/simple examples/12_business/simple_erp/src/bigbiz_demo.spl                 # durability/snapshot/queue/org evidence
+simple test test/03_system/app/simple_erp/feature/ --mode=interpreter      # all 6 system specs
+simple run src/catalog.spl -- easy
+simple run src/catalog.spl -- pro
+simple test ubs_test/ --mode=interpreter   # kernel + 12-lane + report specs
+simple run src/business_suite.spl              # 5-lane stock suite evidence
+simple run src/erp_suite.spl                   # 12-lane open-source ERP baseline suite
+simple run src/dashboard_main.spl              # HTML dashboard to stdout
+simple run src/extension_demo.spl              # 6th business, zero framework edits
+simple run src/bigbiz_demo.spl                 # durability/snapshot/queue/org evidence
 ```
+
+Run these from the standalone ERP checkout with a Simple SDK that supplies the
+standard library to external projects. The system specs use repository-local
+entry points. Standalone release qualification requires a successful end-to-end
+run with the candidate SDK.
 
 ## Open-Source ERP Baseline Coverage (`erp_suite.spl`)
 

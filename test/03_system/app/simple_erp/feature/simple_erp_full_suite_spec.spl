@@ -1,4 +1,4 @@
-# @cover examples/12_business/simple_erp/src/erp_suite.spl 80%
+# @cover src/erp_suite.spl 80%
 # @platform: all
 
 use std.spec.step
@@ -12,7 +12,7 @@ describe "simple erp full baseline suite":
     it "runs all 12 ERP lanes, financial statements, durable event log, and HTML dashboard end to end":
         step("Execute unified 12-lane Open-Source-Baseline ERP suite")
         val bin_path = simple_bin()
-        val result = shell("{bin_path} examples/12_business/simple_erp/src/erp_suite.spl")
+        val result = shell("{bin_path} run src/erp_suite.spl")
         expect(result.exit_code).to_equal(0)
         expect(result.stdout).to_contain("erp-suite-ok lanes=12 routes=14")
         expect(result.stdout).to_contain("o2c-ok quote_net=19800 paid=true")
