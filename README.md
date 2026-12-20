@@ -1,31 +1,23 @@
-# Simple ERP example
+<p align="center"><img src="https://raw.githubusercontent.com/ormastes/simple/release/1.0.0/assets/brand/simple-iceman.svg" width="72" alt="Simple"></p>
 
-Example planning module for a Simple ERP with two operator modes:
+# Simple ERP
 
-- Easy mode: guided CRM, reservation, and selling workflows for small teams.
-- Pro mode: detailed operations, approval, accounting, inventory, and audit views.
+A unified business suite and ERP example in [Simple](https://github.com/ormastes/simple), with in-memory lanes for accounting, inventory, CRM, sales and more.
 
-Current scope is an in-memory Simple implementation: feature catalog, CRM lead
-stage movement, reservation booking/cancel/no-show, selling payment totals, and
-easy/pro dashboard summaries.
-It now also includes production-core control examples for RBAC, validation,
-audit events, inventory availability, and paid-stock fulfillment.
-The latest slice adds tenant/session checks, idempotent ledger entry rules,
-account balance math, and recovery checks.
-Security/ops evidence now includes a tamper-evident audit chain, secret
-redaction, health checks, and restore parity.
-Persistence boundary evidence includes schema versioning, migration status,
-repository snapshots, and restore/snapshot parity.
-Guarded write evidence now proves CRM, reservation, and sale write attempts
-pass through session, RBAC, validation, audit, and ledger/idempotency gates.
-Write requests also produce decisions and receipts so accepted/denied outcomes
-are explicit.
-Readiness evidence aggregates identity, RBAC, validation, ledger, recovery,
-security, and guarded-write gates for release handoff.
-Durable-store readiness is intentionally blocked until the example has a
-supported durable storage facade.
+Part of the [Simple](https://github.com/ormastes/simple) ecosystem ([Simple language](https://github.com/ormastes/simple), [simply](https://github.com/ormastes/simply)).
 
-Run:
+## Status
+
+Example / reference implementation (v0.1.0). State is in-memory; a durable store is not provided. Requires a Simple toolchain (`simple`).
+
+## Features
+
+- Two operator modes: **easy** (guided CRM, reservation, selling) and **pro** (operations, approval, accounting, inventory, audit)
+- Business-suite kernel with pluggable lanes (`src/lanes/`, `src/framework/`, `src/kernel/`)
+- RBAC, validation, audit events, idempotent ledger rules, guarded writes, recovery and readiness checks
+- HTML dashboard and reports
+
+## Quick start
 
 ```bash
 simple test test/03_system/app/simple_erp/feature/ --mode=interpreter      # all 6 system specs
@@ -44,27 +36,28 @@ standard library to external projects. The system specs use repository-local
 entry points. Standalone release qualification requires a successful end-to-end
 run with the candidate SDK.
 
-## Open-Source ERP Baseline Coverage (`erp_suite.spl`)
+## Layout
 
-Registered via `erp_lanes()` (12 lanes, zero framework edits):
-- **Core ERP Lanes:** `accounting` (AR/AP invoices, fiscal period close, Trial Balance / Income Statement / Balance Sheet), `inventory` (multi-warehouse moves, moving-average cost, negative-stock guard), `purchasing` (PO lifecycle, partial receipts, 3-way match), `hr` (employees, PTO leave, timesheets, gross-to-net payroll), `manufacturing` (BOMs, work orders, yield), `project` (tasks, hours, margin, budget burn), `support` (tickets, SLA breach tracking).
-- **Commercial & Vertical Lanes:** `crm` (leads, contacts, activities, weighted pipeline), `sale` (orders, quotes, credit notes), `reservation`, `market`, `restaurant`, plus `clinic` extension proof.
+```
+src/        catalog, suites, demos, kernel/, framework/, lanes/, dimensions/, report/, units/, web/
+ubs_test/   kernel, lane and report specs
+test/       system specs (test/03_system/app/simple_erp)
+doc/        guides, design and plans
+```
 
-## Documentation
+See the [Business Suite Framework Guide](doc/business_framework_guide.md).
 
-- [Business Suite Framework Guide](doc/business_framework_guide.md) — running specs/demos, adding lanes, RBAC policy, gate contract, and kernel guarantees.
+## Testing
 
-## Phase 1 Reconciliation & Verification (`2026-12-16`)
+```bash
+simple test test/03_system/app/simple_erp/feature/
+simple test ubs_test/
+```
 
-- Reconciled from [`ormastes/simple`](https://github.com/ormastes/simple) `release/1.0.0` at commit `e4b3a8fa0fbc2dae61c081ce1db44860a0d17571` (all 13 lanes + 28 `ubs_test/*_spec.spl` files + `doc/business_framework_guide.md`).
-- Standalone SDK check (`rc-1.0.0-rc.74` `linux-aarch64`): `compile src/dimensions/approval.spl --format=smf` PASS (`exit 0`, `sha256: dc748c18236590ee3db680af402152516f721a69d067682776c875f29b3b31d9`); deliberate arity error -> `exit 1`.
+## Screenshots
 
-## Visual Gallery
+![ERP analytics](doc/screenshots/erp_analytics_liquid_dark.png)
 
-`1280x800` Pure-Simple Engine2D captures showing the 12-lane ERP Analytics & balanced General Ledger (`$38,350.00` debits = credits), RBAC Guarded Write gate, tabular financial numerals, and `studio_icon_catalog_v2` iconography across Liquid & Aqua themes (`>= 16.5:1` WCAG AAA body contrast).
+## License
 
-| Theme | Preview |
-|---|---|
-| **Liquid Dark** | ![Simple ERP Analytics Liquid Dark](doc/screenshots/erp_analytics_liquid_dark.png) |
-| **Aqua Light** | ![Simple ERP Analytics Aqua Light](doc/screenshots/erp_analytics_aqua_light.png) |
-
+Apache-2.0 - see [LICENSE](LICENSE).
