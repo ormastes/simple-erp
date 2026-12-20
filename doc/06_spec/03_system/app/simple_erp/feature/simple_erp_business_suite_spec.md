@@ -1,5 +1,9 @@
 # Simple Erp Business Suite Specification
 
+Run the current executable spec from the standalone ERP checkout. Its entry
+point is `simple run src/business_suite.spl`. The captures below record the
+earlier SDK checkout and do not qualify standalone execution.
+
 > Tests covering simple erp business suite.
 
 | Tests | Active | Skipped | Pending |

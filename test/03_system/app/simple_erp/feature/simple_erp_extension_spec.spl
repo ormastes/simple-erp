@@ -1,4 +1,4 @@
-# @cover examples/12_business/simple_erp/src/extension_demo.spl 80%
+# @cover src/extension_demo.spl 80%
 # @platform: all
 
 use std.io_runtime.{shell}
@@ -10,7 +10,7 @@ fn simple_bin() -> text:
 describe "simple erp extension demo":
     it "registers a sixth clinic lane with zero framework edits":
         val bin_path = simple_bin()
-        val result = shell("{bin_path} examples/12_business/simple_erp/src/extension_demo.spl")
+        val result = shell("{bin_path} run src/extension_demo.spl")
         expect(result.exit_code).to_equal(0)
         expect(result.stdout).to_contain("extension-ok lanes=6 clinic_route=/api/clinic/appointments accepted=2")
         expect(result.stdout).to_contain("framework-edits=0 registry=LaneDef")

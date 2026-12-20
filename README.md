@@ -20,14 +20,21 @@ Example / reference implementation (v0.1.0). State is in-memory; a durable store
 ## Quick start
 
 ```bash
-simple run src/catalog.spl easy
-simple run src/catalog.spl pro
-simple run src/erp_suite.spl         # ERP baseline lanes
-simple run src/business_suite.spl    # stock business suite
-simple run src/dashboard_main.spl    # HTML dashboard to stdout
-simple run src/extension_demo.spl
-simple run src/bigbiz_demo.spl
+simple test test/03_system/app/simple_erp/feature/ --mode=interpreter      # all 6 system specs
+simple run src/catalog.spl -- easy
+simple run src/catalog.spl -- pro
+simple test ubs_test/ --mode=interpreter   # kernel + 12-lane + report specs
+simple run src/business_suite.spl              # 5-lane stock suite evidence
+simple run src/erp_suite.spl                   # 12-lane open-source ERP baseline suite
+simple run src/dashboard_main.spl              # HTML dashboard to stdout
+simple run src/extension_demo.spl              # 6th business, zero framework edits
+simple run src/bigbiz_demo.spl                 # durability/snapshot/queue/org evidence
 ```
+
+Run these from the standalone ERP checkout with a Simple SDK that supplies the
+standard library to external projects. The system specs use repository-local
+entry points. Standalone release qualification requires a successful end-to-end
+run with the candidate SDK.
 
 ## Layout
 

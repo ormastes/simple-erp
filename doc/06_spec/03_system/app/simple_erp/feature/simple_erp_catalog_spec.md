@@ -26,10 +26,11 @@ The Simple ERP example exposes a feature catalog with easy and pro mode coverage
   readiness while durable storage is missing.
 - `easy` mode prints only the easy operator view.
 - `pro` mode prints only the professional numeric view.
-- The executable spec runs `examples/12_business/simple_erp/src/catalog.spl`
+- The executable spec runs `simple run src/catalog.spl` from the standalone ERP checkout
   through `bin/release/x86_64-unknown-linux-gnu/simple`, so the assertions cover
   the implementation script.
 
 Executable spec: `test/03_system/app/simple_erp/feature/simple_erp_catalog_spec.spl`
 
-Submodule path: `examples/12_business/simple_erp`
+The former SDK source path was `examples/12_business/simple_erp`. Run the
+catalog scenarios from this repository with a qualified external-project SDK.

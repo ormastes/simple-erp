@@ -1,4 +1,4 @@
-# @cover examples/12_business/simple_erp/src/business_suite.spl 80%
+# @cover src/business_suite.spl 80%
 # Purpose and audience: executable specification evidence for the owning engineering team.
 # @req REQ-SSPEC-SYSTEM
 # research: doc/01_research/domain/sspec_documentization_maintenance.md ; plan: doc/03_plan/sspec_modernization_plan.md ; architecture: doc/04_architecture/sspec_documentization_maintenance.md ; design: doc/05_design/infra/sspec/modern_sspec_typed_evidence_design.md
@@ -19,7 +19,7 @@ describe "simple erp business suite":
         # @req REQ-SSPEC-SYSTEM
         step("runs every lane through the shared guarded-write framework")
         val bin_path = simple_bin()
-        val result = shell("{bin_path} examples/12_business/simple_erp/src/business_suite.spl")
+        val result = shell("{bin_path} run src/business_suite.spl")
         expect(result.exit_code).to_equal(0)
         expect(result.stdout).to_contain("Business Suite:")
         expect(result.stdout).to_contain("lane=crm status=ok accepted=1 denied=1")
@@ -32,7 +32,7 @@ describe "simple erp business suite":
         # @req REQ-SSPEC-SYSTEM
         step("exposes the web route table and framework gate evidence")
         val bin_path = simple_bin()
-        val result = shell("{bin_path} examples/12_business/simple_erp/src/business_suite.spl")
+        val result = shell("{bin_path} run src/business_suite.spl")
         expect(result.exit_code).to_equal(0)
         expect(result.stdout).to_contain("routes=7")
         expect(result.stdout).to_contain("ledger_balanced=true")
