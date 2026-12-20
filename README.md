@@ -1,3 +1,5 @@
+<p align="center"><img src="https://raw.githubusercontent.com/ormastes/simple/release/1.0.0/assets/brand/simple-iceman.svg" width="72" alt="Simple"></p>
+
 # Simple ERP
 
 A unified business suite and ERP example in [Simple](https://github.com/ormastes/simple), with in-memory lanes for accounting, inventory, CRM, sales and more.
