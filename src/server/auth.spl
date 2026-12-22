@@ -1,6 +1,6 @@
 # ERP Server — users, passwords, sessions, roles
 
-use std.common.crypto.pbkdf2.{pbkdf2_sha256_bytes}
+use std.nogc_sync_mut.sffi.sha2.{pbkdf2_hmac_sha512_digest}
 use std.common.crypto.types.{crypto_text_to_bytes, bytes_to_hex}
 use std.common.crypto.constant_time.{constant_time_compare}
 use std.common.crypto.sha256.{sha256_text}
@@ -8,7 +8,7 @@ use std.nogc_sync_mut.io.crypto_sffi.{random_hex}
 use std.io_runtime.{time_now_unix_micros}
 use server.store.{ErpStore, ErpCtx, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_exec, erp_insert, erp_one, erp_meta, erp_begin, erp_finish, erp_audit}
 
-# About one second per sign-in. The meta row kdf_rounds overrides it for new
+# OWASP's figure for PBKDF2-HMAC-SHA512. The meta row kdf_rounds overrides it for new
 # hashes; each stored hash carries its own count, so raising it is safe.
 val ERP_KDF_ROUNDS: i64 = 210000
 val ERP_SESSION_MICROS: i64 = 43200000000    # 12 hours
@@ -43,8 +43,9 @@ fn erp_random(bytes: i64) -> Result<text, text>:
         Some(hex): Ok(hex)
         nil: Err("the system random source is unavailable")
 
+# "" when the runtime cannot derive a key; callers must treat that as failure.
 fn erp_kdf(password: text, salt: text, rounds: i64) -> text:
-    bytes_to_hex(pbkdf2_sha256_bytes(crypto_text_to_bytes(password), crypto_text_to_bytes(salt), rounds, 32))
+    bytes_to_hex(pbkdf2_hmac_sha512_digest(crypto_text_to_bytes(password), crypto_text_to_bytes(salt), rounds, 32))
 
 fn erp_rounds(store: ErpStore) -> i64:
     val stored = erp_meta(store, "kdf_rounds").to_int() ?? 0
@@ -53,11 +54,13 @@ fn erp_rounds(store: ErpStore) -> i64:
 fn erp_hash_password(store: ErpStore, password: text) -> Result<text, text>:
     val salt = erp_random(16)?
     val rounds = erp_rounds(store)
-    Ok("pbkdf2-sha256:{rounds}:{salt}:" + erp_kdf(password, salt, rounds))
+    val derived = erp_kdf(password, salt, rounds)
+    if derived.len() != 64: return Err("password hashing is unavailable")
+    Ok("pbkdf2-sha512:{rounds}:{salt}:" + derived)
 
 pub fn erp_password_ok(password: text, stored: text) -> bool:
     val parts = stored.split(":")
-    if parts.len() != 4 or parts[0] != "pbkdf2-sha256": return false
+    if parts.len() != 4 or parts[0] != "pbkdf2-sha512" or parts[3].len() != 64: return false
     val rounds = parts[1].to_int() ?? 0
     if rounds <= 0: return false
     constant_time_compare(erp_kdf(password, parts[2], rounds), parts[3])
