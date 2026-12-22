@@ -11,7 +11,7 @@
 #   account 120 == sum of item stock values
 
 use kernel.posting.{cash_account, ar_account, inventory_account, ap_account, tax_payable_account, revenue_account, cogs_account}
-use server.store.{ErpStore, ErpCtx, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_exec, erp_insert, erp_one, erp_sum, erp_meta, erp_set_meta, erp_begin, erp_finish, erp_audit_check}
+use server.store.{ErpStore, ErpCtx, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_exec, erp_insert, erp_one, erp_sum, erp_meta, erp_set_meta, erp_begin, erp_finish, erp_audit_check, erp_today}
 use server.num.{ERP_MAX_MONEY, ERP_MAX_QTY, erp_money, erp_qty, erp_mul_div, erp_day_ok}
 use std.database.sql.types.{DbRow}
 
@@ -112,6 +112,7 @@ pub fn erp_close_through(store: ErpStore, ctx: ErpCtx, day: text) -> Result<i64,
 fn erp_do_close(store: ErpStore, day: text) -> Result<i64, text>:
     if not erp_day_ok(day): return Err("date '{day}' is not a valid YYYY-MM-DD date")
     val closed = erp_meta(store, "closed_through")
+    if day > erp_today(): return Err("cannot close a future date")
     if day <= closed: return Err("the books are already closed through {closed}")
     val problem = erp_check_books(store)
     if problem != "": return Err("cannot close: {problem}")

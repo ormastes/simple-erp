@@ -2,13 +2,14 @@
 
 # Simple ERP
 
-A unified business suite and ERP example in [Simple](https://github.com/ormastes/simple), with in-memory lanes for accounting, inventory, CRM, sales and more.
+A small-company ERP server written in [Simple](https://github.com/ormastes/simple): quotes, invoices, bills, payments, stock, double-entry books, reports and users, in one process with one database file. The repository also holds the original in-memory business-suite example.
 
 Part of the [Simple](https://github.com/ormastes/simple) ecosystem ([Simple language](https://github.com/ormastes/simple), [simply](https://github.com/ormastes/simply)).
 
 ## Status
 
-Example / reference implementation (v0.1.0). State is in-memory; a durable store is not provided. Requires a Simple toolchain (`simple`).
+- **ERP server** (`src/server/`): durable, multi-user, one company per database file. Read the [operator guide](doc/07_guide/erp_server.md), including its Limits section, before relying on it.
+- **Business-suite example** (everything else in `src/`): in-memory reference code; nothing it records survives the process.
 
 ## Features
 
@@ -17,7 +18,15 @@ Example / reference implementation (v0.1.0). State is in-memory; a durable store
 - RBAC, validation, audit events, idempotent ledger rules, guarded writes, recovery and readiness checks
 - HTML dashboard and reports
 
-## Quick start
+## Quick start: ERP server
+
+```bash
+SIMPLE_HOME=/path/to/simple sh scripts/build-server.shs build/erp-server
+ERP_PASSWORD='choose a long one' build/erp-server init --db company.db --company "My Company" --currency USD
+build/erp-server serve --db company.db          # http://127.0.0.1:8080, user "admin"
+```
+
+## Quick start: business-suite example
 
 ```bash
 simple test test/03_system/app/simple_erp/feature/ --mode=interpreter      # all 6 system specs
@@ -40,6 +49,7 @@ run with the candidate SDK.
 
 ```
 src/        catalog, suites, demos, kernel/, framework/, lanes/, dimensions/, report/, units/, web/
+src/server/ the ERP server: store, books, auth, pages, app, main
 ubs_test/   kernel, lane and report specs
 test/       system specs (test/03_system/app/simple_erp)
 doc/        guides, design and plans
