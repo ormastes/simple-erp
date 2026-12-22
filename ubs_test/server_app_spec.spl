@@ -13,7 +13,7 @@ use server.store.{ErpStore, ErpCtx, erp_open, erp_set_meta}
 use server.auth.{erp_add_user}
 use server.books.{erp_check_books}
 use server.store.{erp_query}
-use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_backup, erp_daily_backup, erp_client_key}
+use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_backup, erp_daily_backup, erp_client_key, erp_save_failures}
 
 fn boot(name: text) -> ErpApp:
     val path = "build/server_app_{name}.db"
@@ -86,6 +86,10 @@ describe "ERP access":
         for attempt in 0..10:
             login(app, "root", "wrong+guess+{attempt}")
         expect(login(app, "root", "correct+horse")).to_equal("")
+        # A restart must not hand the guesser fresh attempts.
+        val _ = erp_save_failures(app).unwrap()
+        val restarted = erp_app_new(app.store, false, app.backup_dir)
+        expect(login(restarted, "root", "correct+horse")).to_equal("")
         val elsewhere = erp_handle(app, ErpRequest(method: "POST", path: "/login", query: "", cookie: "", body: "name=root&password=correct+horse", client: "10.0.0.2"))
         expect(elsewhere.status).to_equal(303)
     it "limits password guesses made with a stolen session":

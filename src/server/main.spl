@@ -2,6 +2,7 @@
 #
 #   erp-server init    --db FILE [--company NAME] [--currency CODE]
 #   erp-server serve   --db FILE [--listen 127.0.0.1:8080] [--behind-https] [--backups DIR]
+#                      [--memory-limit MB]
 #   erp-server check   --db FILE
 #   erp-server passwd  --db FILE --user NAME
 #
@@ -15,19 +16,23 @@
 use std.cli.cli_util.{get_cli_args}
 use std.io_runtime.{env_get, exit, file_exists}
 use std.nogc_sync_mut.io.tcp.{TcpStream}
+use std.nogc_sync_mut.io.sysinfo_ops.{process_rss_kb}
+use std.nogc_sync_mut.sffi.transient.{transient_scope_begin, transient_scope_pause, transient_scope_end, transient_promote}
+use std.nogc_sync_mut.time_prim.{thread_sleep}
 use std.nogc_async_mut.http_server.server.{HttpServer}
 use std.nogc_async_mut.http_server.types.{LocationConfig, HttpRequestData, HttpResponseData, default_server_config, default_location_config, default_response_data}
 use std.nogc_async_mut.http_server.handler.{HandlerRegistry}
 use server.store.{ErpStore, ErpCtx, erp_open, erp_own, erp_query, erp_set_meta, erp_t, erp_col, erp_any}
 use server.auth.{erp_add_user, erp_set_password}
 use server.books.{erp_check_books}
-use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_daily_backup}
+use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_daily_backup, erp_save_failures}
 
 val ERP_MAX_BODY: i64 = 65536
 
 # The worker thread owns the application; requests are handled one at a time,
 # so the database has a single writer and needs no locks.
 var _erp_app: [ErpApp] = []
+var _erp_scoped: [bool] = []
 
 fn erp_reason(status: i64) -> text:
     match status:
@@ -42,8 +47,25 @@ fn erp_reason(status: i64) -> text:
         429: "Too Many Requests"
         _: "Service Unavailable"
 
+# Native code never frees by itself. A page read leaves nothing behind but its
+# reply, so its scratch memory is released here; that is most of the garbage.
+# Everything reachable from the reply and the application is kept. Writes and
+# the health check run without a scope: they change the database, and what they
+# leave is bounded by --memory-limit. ERP_REQUEST_SCOPE=0 turns scopes off.
 fn erp_serve_request(req: HttpRequestData, loc: LocationConfig) -> HttpResponseData:
     val app = _erp_app[0]
+    val note = erp_daily_backup(app)
+    if note != "": print "[erp] {note}"
+    if not _erp_scoped[0] or req.method != "GET" or req.path == "/healthz" or not transient_scope_begin():
+        return erp_answer(app, req)
+    val out = erp_answer(app, req)
+    # If anything cannot be kept the scope is left open: nothing is freed and
+    # no later scope can begin, which costs memory but never data.
+    if transient_scope_pause() and transient_promote(out) and transient_promote(app):
+        val _ = transient_scope_end()
+    out
+
+fn erp_answer(app: ErpApp, req: HttpRequestData) -> HttpResponseData:
     var cookie = ""
     var client = req.peer_addr
     for h in req.headers:
@@ -52,8 +74,6 @@ fn erp_serve_request(req: HttpRequestData, loc: LocationConfig) -> HttpResponseD
         if app.secure_cookie and h.0.to_lower() == "x-forwarded-for":
             val hops = h.1.split(",")
             client = hops[hops.len() - 1].trim()
-    val note = erp_daily_backup(app)
-    if note != "": print "[erp] {note}"
     val reply = erp_handle(app, ErpRequest(method: req.method, path: req.path, query: req.query, cookie: cookie, body: req.body, client: client))
     var out = default_response_data(reply.status, erp_reason(reply.status), reply.body)
     var headers = reply.headers
@@ -94,9 +114,12 @@ fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text
     val https = args.contains("--behind-https")
     if not https and not listen.starts_with("127.0.0.1:"):
         return Err("refusing to serve plain HTTP on {listen}; put a TLS proxy in front and pass --behind-https")
+    val limit_mb = erp_opt(args, "--memory-limit", "1024").to_int() ?? 0
+    if limit_mb < 256: return Err("--memory-limit is in MB and must be at least 256")
     val problem = erp_check_books(store)
     if problem != "": return Err("books check failed: {problem}")
     _erp_app.push(erp_app_new(store, https, erp_opt(args, "--backups", path + ".backups")))
+    _erp_scoped.push((env_get("ERP_REQUEST_SCOPE") ?? "") != "0")
     # The listener shares ports between processes, so a second server on the
     # same address would silently take half of the first one's visitors.
     if TcpStream.connect(listen).is_ok(): return Err("something is already listening on {listen}")
@@ -117,8 +140,12 @@ fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text
     server.set_handler_registry(registry)
     match server.start():
         Ok(_):
-            server.wait()
-            Ok("stopped")
+            while process_rss_kb() < limit_mb * 1024: thread_sleep(500)
+            # Finish the request in progress, then let the service manager
+            # start afresh. Sessions, form keys and sign-in limits survive.
+            server.stop()
+            val _ = erp_save_failures(_erp_app[0])
+            Err("memory limit of {limit_mb} MB reached; restart me")
         Err(e): Err("cannot start on {listen}: {e}")
 
 fn main():

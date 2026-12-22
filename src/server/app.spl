@@ -41,7 +41,14 @@ struct ErpReply:
     val body: text
 
 pub fn erp_app_new(store: ErpStore, secure_cookie: bool, backup_dir: text) -> ErpApp:
-    ErpApp(store: store, secure_cookie: secure_cookie, backup_dir: backup_dir, login_window: 0, login_failures: {}, healthy_minute: 0)
+    # Sign-in limits continue where a restart interrupted them.
+    var window = 0
+    var failures: Dict<text, i64> = {}
+    for line in erp_meta(store, "login_failures").split("\n"):
+        val parts = line.split(" ")
+        if parts.len() == 1 and line != "": window = line.to_int() ?? 0
+        if parts.len() == 2: failures[parts[0]] = parts[1].to_int() ?? 0
+    ErpApp(store: store, secure_cookie: secure_cookie, backup_dir: backup_dir, login_window: window, login_failures: failures, healthy_minute: 0)
 
 fn erp_reply(status: i64, kind: text, body: text) -> ErpReply:
     ErpReply(status: status, headers: [("Content-Type", kind), ("Cache-Control", "no-store")], body: body)
@@ -97,6 +104,8 @@ fn erp_content(body: text) -> text:
 pub fn erp_client_key(addr: text) -> text:
     var host = addr.trim().to_lower()
     if host.starts_with("["): host = host.substring(1).split("]")[0]
+    # No blanks: the saved list is "client count" lines.
+    host = host.replace(" ", "").replace("\n", "")
     val parts = host.split(":")
     if parts.len() <= 2: return parts[0]
     if host.contains("."): return parts[parts.len() - 1]      # ::ffff:1.2.3.4
@@ -181,6 +190,12 @@ fn erp_count_failure(app0: ErpApp, client: text):
     var app = app0
     app.login_failures[client] = erp_failures(app, client) + 1
     print "[erp] wrong password from {client}"
+
+pub fn erp_save_failures(app: ErpApp) -> Result<i64, text>:
+    var out = "{app.login_window}"
+    for client in app.login_failures.keys():
+        out = out + "\n{client} {app.login_failures[client]}"
+    erp_set_meta(app.store, "login_failures", out)
 
 fn erp_denied(view: ErpView) -> ErpReply:
     erp_html(403, erp_page(view, "Not allowed", erp_error_box("Your role ({view.who.role}) may not do this.")))
