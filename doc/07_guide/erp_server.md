@@ -18,18 +18,46 @@ HTTP. For access from other machines put a TLS-terminating reverse proxy in
 front, on the same host, and add `--behind-https`; this marks the session
 cookie `Secure`. Without that flag the server refuses any address other than
 loopback. The proxy must append the client address to `X-Forwarded-For`;
-sign-in limits use it. Run the service under its own user with `umask 077`, so
-that nobody else can read the books, and let the service manager restart the process on failure: a commit is on disk before
-the user sees it succeed. `/healthz` answers 503 when the database refuses
-writes; restart the server then.
+sign-in limits use it.
+
+Run the server under a service manager that restarts it. `/etc/systemd/system/erp.service`:
+
+```ini
+[Service]
+User=erp
+UMask=0077
+ExecStart=/opt/erp/erp-server serve --db /var/lib/erp/company.db --behind-https
+Restart=always
+RestartSec=0
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+```
+
+A proxy that hides the short restarts, here Caddy (`/etc/caddy/Caddyfile`):
+
+```
+erp.example.com {
+    reverse_proxy 127.0.0.1:8080 {
+        lb_try_duration 20s
+    }
+}
+```
+
+**The restarts are part of normal operation.** Native Simple programs do not
+give memory back, so at 1024 MB (`--restart-at MB`) the server finishes the
+current request, exits and is started again. Sign-ins, forms and sign-in
+limits survive, and a commit is on disk before the user sees it succeed.
+`/healthz` answers 503 when the database refuses writes; restart the server
+then.
 
 ## First day
 
 1. Settings: company details and UTC offset (it decides what "today" is), then
    one user per person.
 2. Items: SKU, sale price, tax rate. Enter opening stock with a stock count;
-   until an item is first bought or sold,
-   its counts go to Owner Equity.
+   until an item is first bought or sold, its counts go to Owner Equity.
 3. Contacts: customers and suppliers.
 4. Unpaid invoices and bills from the old system: enter each with its open
    amount on a description-only line, then move the totals out of this year's
