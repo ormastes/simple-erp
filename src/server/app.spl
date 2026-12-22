@@ -143,9 +143,13 @@ pub fn erp_handle(app: ErpApp, req: ErpRequest) -> ErpReply:
     # no key: a stored digest of one would let a file reader guess it cheaply,
     # and repeating them is harmless.
     val ctx = ErpCtx(user_id: who.user_id, role: who.role, key: if ["/users", "/users/password", "/password"].contains(req.path): "" else: "{who.user_id}:{req.path}:" + erp_f(form, "key") + ":" + erp_content(req.body))
+    # A stolen session must not become a way to guess the password.
+    val client = erp_client_key(req.client)
+    if req.path == "/password" and erp_failures(app, client) >= ERP_LOGIN_FAILURES: return erp_html(429, erp_page(view, "Not saved", erp_error_box("Too many wrong passwords; try again in 15 minutes.")))
     match erp_write(app, ctx, who, req.path, form):
         Ok(next): erp_go(next)
         Err(message):
+            if req.path == "/password": erp_count_failure(app, client)
             # Show the page the form came from, with the reason. Nothing was saved.
             match erp_get(view, erp_form_page(req.path), form, message):
                 Ok(html): erp_html(422, html)
@@ -155,20 +159,28 @@ fn erp_do_login(app0: ErpApp, req: ErpRequest, form: Dict<text, text>) -> ErpRep
     var app = app0
     if req.method != "POST": return erp_html(200, erp_login_page(""))
     # Only failures count, per client address: a guesser locks out itself.
+    val client = erp_client_key(req.client)
+    if erp_failures(app, client) >= ERP_LOGIN_FAILURES: return erp_html(429, erp_login_page("Too many failed sign-ins from your address; try again in 15 minutes."))
+    match erp_login(app.store, erp_f(form, "name"), erp_f(form, "password")):
+        Ok(token): ErpReply(status: 303, headers: [("Location", "/"), erp_set_cookie(app, token, 43200)], body: "")
+        Err(e):
+            erp_count_failure(app, client)
+            # A database error is for the operator's log, not the visitor.
+            if e.starts_with("database"): print "[erp] sign-in: {e}"
+            erp_html(401, erp_login_page(if e.starts_with("database"): "Sign-in is unavailable; tell your administrator." else: e))
+
+fn erp_failures(app0: ErpApp, client: text) -> i64:
+    var app = app0
     val window = time_now_unix_micros() / ERP_LOGIN_WINDOW_MICROS
     if window != app.login_window:
         app.login_window = window
         app.login_failures = {}
-    val client = erp_client_key(req.client)
-    val failures = if app.login_failures.contains_key(client): app.login_failures[client] else: 0
-    if failures >= ERP_LOGIN_FAILURES: return erp_html(429, erp_login_page("Too many failed sign-ins from your address; try again in 15 minutes."))
-    match erp_login(app.store, erp_f(form, "name"), erp_f(form, "password")):
-        Ok(token): ErpReply(status: 303, headers: [("Location", "/"), erp_set_cookie(app, token, 43200)], body: "")
-        Err(e):
-            app.login_failures[client] = failures + 1
-            # A database error is for the operator's log, not the visitor.
-            if e.starts_with("database"): print "[erp] sign-in: {e}"
-            erp_html(401, erp_login_page(if e.starts_with("database"): "Sign-in is unavailable; tell your administrator." else: e))
+    if app.login_failures.contains_key(client): app.login_failures[client] else: 0
+
+fn erp_count_failure(app0: ErpApp, client: text):
+    var app = app0
+    app.login_failures[client] = erp_failures(app, client) + 1
+    print "[erp] wrong password from {client}"
 
 fn erp_denied(view: ErpView) -> ErpReply:
     erp_html(403, erp_page(view, "Not allowed", erp_error_box("Your role ({view.who.role}) may not do this.")))

@@ -1,0 +1,67 @@
+name: Server
+
+# The native build of the ERP server takes about an hour, so it runs after a
+# merge and weekly rather than on every pull request.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '30 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-server:
+    name: Native ERP server (build, init, check, serve)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout Simple standard library sources
+        uses: actions/checkout@v4
+        with:
+          repository: ormastes/simple
+          ref: release/1.0.0
+          path: _simple
+          fetch-depth: 1
+          sparse-checkout: src
+          persist-credentials: false
+
+      - name: Download and verify the newest compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/sdk"
+          cd "$RUNNER_TEMP"
+          for tag in $(gh release list -R ormastes/simple -L 60 --json tagName -q '.[].tagName | select(startswith("rc-1.0.0-rc."))'); do
+            if gh release download "$tag" -R ormastes/simple -p 'simple-bootstrap-*-linux-x86_64.spk*'; then break; fi
+          done
+          sha256sum -c simple-bootstrap-*-linux-x86_64.spk.sha256
+          tar -xzf simple-bootstrap-*-linux-x86_64.spk -C sdk --strip-components=1
+
+      - name: Build
+        run: SIMPLE_HOME="$PWD/_simple" SIMPLE_BIN="$RUNNER_TEMP/sdk/bin/simple" sh scripts/build-server.shs "$RUNNER_TEMP/erp-server"
+
+      - name: Create a company, check it, serve it
+        env:
+          ERP_PASSWORD: ci-only-password
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          ./erp-server init --db ci.db --company CI
+          ./erp-server check --db ci.db
+          ./erp-server serve --db ci.db --listen 127.0.0.1:8099 &
+          sleep 3
+          curl -fsS http://127.0.0.1:8099/healthz
+          curl -fsS http://127.0.0.1:8099/login | grep -q '<form'
+          kill %1

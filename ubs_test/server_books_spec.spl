@@ -9,7 +9,7 @@ would make the ledger disagree with the invoices or the shelf.
 
 use std.spec
 use std.io_runtime.{dir_create_all, file_delete}
-use server.store.{ErpStore, ErpCtx, erp_open, erp_query, erp_exec, erp_i, erp_t, erp_col, erp_txt, erp_audit_check}
+use server.store.{erp_day_in, ErpStore, ErpCtx, erp_open, erp_query, erp_exec, erp_i, erp_t, erp_col, erp_txt, erp_audit_check}
 use server.num.{erp_parse_decimal, erp_money, erp_qty, erp_mul_div, erp_day_ok}
 use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_credit, erp_balances, erp_check_books}
 
@@ -186,6 +186,7 @@ describe "ERP controls":
         expect(balance(s, 530)).to_equal(0)
         sell(s, "", 10000).unwrap()
         expect(err_of(erp_count_stock(s, ctx(""), 1, "2026-01-02", 100000, 0, "late"))).to_contain("on or after")
+        expect(err_of(erp_count_stock(s, ctx(""), 1, erp_day_in(s, 2), 100000, 0, "typing error"))).to_contain("in the future")
         erp_count_stock(s, ctx(""), 1, "2026-01-20", 80000, 0, "month end").unwrap()
         expect(err_of(sell(s, "", 10000))).to_contain("was counted on 2026-01-20")
         expect(err_of(erp_pay(s, ctx(""), 1, "2099-01-01", 100, 105))).to_contain("more than a month ahead")

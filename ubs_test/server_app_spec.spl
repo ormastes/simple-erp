@@ -88,6 +88,12 @@ describe "ERP access":
         expect(login(app, "root", "correct+horse")).to_equal("")
         val elsewhere = erp_handle(app, ErpRequest(method: "POST", path: "/login", query: "", cookie: "", body: "name=root&password=correct+horse", client: "10.0.0.2"))
         expect(elsewhere.status).to_equal(303)
+    it "limits password guesses made with a stolen session":
+        val app = boot("stolen")
+        val root = login(app, "root", "correct+horse")
+        for attempt in 0..10:
+            expect(send(app, root, "/password", "p{attempt}", "old=wrong+guess&password=another+password").status).to_equal(422)
+        expect(send(app, root, "/password", "p", "old=correct+horse&password=another+password").status).to_equal(429)
     it "counts sign-in failures per host, not per port or IPv6 address":
         expect(erp_client_key("10.0.0.1:5555")).to_equal("10.0.0.1")
         expect(erp_client_key("[2001:DB8:1:2:3::9]:443")).to_equal("2001:db8:1:2")

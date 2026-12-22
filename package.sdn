@@ -9,6 +9,7 @@ package:
     - src/erp_suite.spl
     - src/business_suite.spl
     - src/dashboard_main.spl
+    - src/server/main.spl
     - src/dimensions/approval.spl
   donor_repository: https://github.com/ormastes/simple
   donor_branch: release/1.0.0
