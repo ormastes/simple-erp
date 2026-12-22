@@ -78,6 +78,12 @@ pub fn erp_query(store: ErpStore, sql: text, params: [DbValue]) -> Result<[DbRow
         Ok(rows): Ok(rows)
         Err(e): Err("database read failed: {e}")
 
+# True when the query finds a row. (`erp_query(..)?.len()` would parse `?.` as
+# optional chaining, which native code rejects on a Result.)
+pub fn erp_any(store: ErpStore, sql: text, params: [DbValue]) -> Result<bool, text>:
+    val rows = erp_query(store, sql, params)?
+    Ok(rows.len() > 0)
+
 pub fn erp_exec(store: ErpStore, sql: text, params: [DbValue]) -> Result<i64, text>:
     match store.db.exec(sql, params):
         Ok(n): Ok(n)

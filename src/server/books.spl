@@ -11,7 +11,7 @@
 #   account 120 == sum of item stock values
 
 use kernel.posting.{cash_account, ar_account, inventory_account, ap_account, tax_payable_account, revenue_account, cogs_account}
-use server.store.{ErpStore, ErpCtx, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_exec, erp_insert, erp_one, erp_sum, erp_meta, erp_set_meta, erp_begin, erp_finish, erp_audit_check, erp_today}
+use server.store.{ErpStore, ErpCtx, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_exec, erp_insert, erp_one, erp_sum, erp_meta, erp_set_meta, erp_begin, erp_finish, erp_audit_check, erp_today, erp_any}
 use server.num.{ERP_MAX_MONEY, ERP_MAX_QTY, erp_money, erp_qty, erp_mul_div, erp_day_ok}
 use std.database.sql.types.{DbRow}
 
@@ -100,7 +100,7 @@ fn erp_do_account(store: ErpStore, id: i64, name: text, kind: text) -> Result<i6
     if id < 100 or id > 99999: return Err("account number must be between 100 and 99999")
     if name.trim() == "": return Err("account name is required")
     if not ["asset", "liability", "equity", "revenue", "expense"].contains(kind): return Err("unknown account type '{kind}'")
-    if erp_query(store, "SELECT id FROM accounts WHERE id = ?", [erp_i(id)])?.len() > 0: return Err("account {id} already exists")
+    if erp_any(store, "SELECT id FROM accounts WHERE id = ?", [erp_i(id)])?: return Err("account {id} already exists")
     val _ = erp_exec(store, "INSERT INTO accounts (id, name, kind) VALUES (?, ?, ?)", [erp_i(id), erp_t(name.trim()), erp_t(kind)])?
     Ok(id)
 
@@ -129,7 +129,7 @@ pub fn erp_add_party(store: ErpStore, ctx: ErpCtx, kind: text, name: text, email
 fn erp_do_party(store: ErpStore, kind: text, name: text, email: text, tax_id: text, address: text) -> Result<i64, text>:
     if kind != "customer" and kind != "supplier": return Err("unknown contact type '{kind}'")
     if name.trim() == "": return Err("name is required")
-    if erp_query(store, "SELECT id FROM parties WHERE name = ? AND kind = ?", [erp_t(name.trim()), erp_t(kind)])?.len() > 0:
+    if erp_any(store, "SELECT id FROM parties WHERE name = ? AND kind = ?", [erp_t(name.trim()), erp_t(kind)])?:
         return Err("{kind} '{name.trim()}' already exists")
     erp_insert(store, "INSERT INTO parties (kind, name, email, tax_id, address) VALUES (?, ?, ?, ?, ?)",
         [erp_t(kind), erp_t(name.trim()), erp_t(email.trim()), erp_t(tax_id.trim()), erp_t(address.trim())])
@@ -143,7 +143,7 @@ fn erp_do_item(store: ErpStore, sku: text, name: text, price: i64, tax_bps: i64,
     if sku.trim() == "" or name.trim() == "": return Err("SKU and name are required")
     if price < 0 or reorder < 0: return Err("price and reorder level cannot be negative")
     if tax_bps < 0 or tax_bps > 10000: return Err("tax rate must be between 0 and 100%")
-    if erp_query(store, "SELECT id FROM items WHERE sku = ?", [erp_t(sku.trim())])?.len() > 0: return Err("SKU '{sku.trim()}' already exists")
+    if erp_any(store, "SELECT id FROM items WHERE sku = ?", [erp_t(sku.trim())])?: return Err("SKU '{sku.trim()}' already exists")
     erp_insert(store, "INSERT INTO items (sku, name, price, tax_bps, stocked, qty, value, reorder) VALUES (?, ?, ?, ?, ?, 0, 0, ?)",
         [erp_t(sku.trim()), erp_t(name.trim()), erp_i(price), erp_i(tax_bps), erp_i(if stocked: 1 else: 0), erp_i(reorder)])
 

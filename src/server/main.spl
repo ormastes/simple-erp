@@ -17,7 +17,7 @@ use std.io_runtime.{env_get, exit}
 use std.nogc_async_mut.http_server.server.{HttpServer}
 use std.nogc_async_mut.http_server.types.{LocationConfig, HttpRequestData, HttpResponseData, default_server_config, default_location_config, default_response_data}
 use std.nogc_async_mut.http_server.handler.{HandlerRegistry}
-use server.store.{ErpStore, ErpCtx, erp_open, erp_query, erp_set_meta, erp_t, erp_col}
+use server.store.{ErpStore, ErpCtx, erp_open, erp_query, erp_set_meta, erp_t, erp_col, erp_any}
 use server.auth.{erp_add_user, erp_set_password}
 use server.books.{erp_check_books}
 use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_daily_backup}
@@ -70,7 +70,7 @@ fn erp_fail(message: text):
     exit(1)
 
 fn erp_cmd_init(store: ErpStore, args: [text]) -> Result<text, text>:
-    if erp_query(store, "SELECT id FROM users", [])?.len() > 0: return Err("this database is already set up")
+    if erp_any(store, "SELECT id FROM users", [])?: return Err("this database is already set up")
     val ctx = ErpCtx(user_id: 0, role: "admin", key: "")
     val _ = erp_set_meta(store, "company", erp_opt(args, "--company", "My Company"))?
     val _ = erp_set_meta(store, "currency", erp_opt(args, "--currency", "USD"))?
