@@ -40,6 +40,7 @@ printf 'build/\n.simple/\n' > .gitignore
 git add -A
 git diff --cached --quiet || git -c user.name=erp-build -c user.email=erp-build@localhost commit -qm stage
 rc=0
-"$bin" native-build src/server/main.spl --source src -o "$out" || rc=$?
+# The compiler reads SIMPLE_BIN itself and rejects a value it did not set.
+env -u SIMPLE_BIN "$bin" native-build src/server/main.spl --source src -o "$out" || rc=$?
 [ "$rc" -eq 0 ] && [ -x "$out" ] || { echo "build-server: FAIL (compiler exit $rc)" >&2; exit 1; }
 echo "build-server: OK $out"
