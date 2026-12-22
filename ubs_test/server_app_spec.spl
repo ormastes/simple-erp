@@ -1,0 +1,117 @@
+# @cover src/server/app.spl 80%
+# @cover src/server/pages.spl 80%
+"""
+# ERP Server Application
+
+A small company's day, driven through the same request handler the server
+uses: sign in, set up, quote, invoice, get paid, restart, and close the month.
+"""
+
+use std.spec
+use std.io_runtime.{file_delete}
+use server.store.{ErpStore, ErpCtx, erp_open, erp_set_meta}
+use server.auth.{erp_add_user}
+use server.books.{erp_check_books}
+use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_backup}
+
+fn boot(name: text) -> ErpApp:
+    val path = "build/server_app_{name}.db"
+    for suffix in ["", ".wal", ".commit.lock"]:
+        file_delete(path + suffix)
+    val s = erp_open(path).unwrap()
+    erp_set_meta(s, "kdf_rounds", "50").unwrap()
+    val ctx = ErpCtx(user_id: 0, role: "admin", key: "")
+    erp_add_user(s, ctx, "root", "admin", "correct horse").unwrap()
+    erp_add_user(s, ctx, "amy", "sales", "battery staple").unwrap()
+    erp_app_new(s, false, "build/server_app_backups")
+
+fn header(r: ErpReply, name: text) -> text:
+    for h in r.headers:
+        if h.0 == name: return h.1
+    ""
+
+fn login(app: ErpApp, name: text, password: text) -> text:
+    val r = erp_handle(app, ErpRequest(method: "POST", path: "/login", query: "", cookie: "", body: "name={name}&password={password}"))
+    header(r, "Set-Cookie").split(";")[0]
+
+fn get(app: ErpApp, cookie: text, path: text, query: text) -> ErpReply:
+    erp_handle(app, ErpRequest(method: "GET", path: path, query: query, cookie: cookie, body: ""))
+
+fn between(s: text, start: text, stop: text) -> text:
+    val at = s.index_of(start)
+    if at < 0: return ""
+    val rest = s.slice(at + start.len(), s.len())
+    rest.slice(0, rest.index_of(stop))
+
+fn csrf(app: ErpApp, cookie: text) -> text:
+    between(get(app, cookie, "/", "").body, "name=\"csrf\" value=\"", "\"")
+
+fn send(app: ErpApp, cookie: text, path: text, key: text, fields: text) -> ErpReply:
+    erp_handle(app, ErpRequest(method: "POST", path: path, query: "", cookie: cookie, body: "csrf={csrf(app, cookie)}&key={key}&{fields}"))
+
+fn setup(app: ErpApp, root: text):
+    expect(send(app, root, "/parties", "p1", "kind=customer&name=Acme+%3Cb%3E%26+S%C3%B8n&email=a%40b.c").status).to_equal(303)
+    expect(send(app, root, "/parties", "p2", "kind=supplier&name=Mill").status).to_equal(303)
+    expect(send(app, root, "/items", "i1", "sku=BOLT&name=Bolt&price=2.50&tax=10&stocked=1&reorder=5").status).to_equal(303)
+    expect(send(app, root, "/doc/new", "b1", "kind=purchase&party=2&reference=77&day=2026-01-05&due=2026-02-05&item1=1&qty1=100&price1=1.00&tax1=0").status).to_equal(303)
+
+describe "ERP access":
+    it "sends visitors to sign-in and refuses forged or unauthorised writes":
+        val app = boot("access")
+        expect(header(get(app, "", "/", ""), "Location")).to_equal("/login")
+        expect(login(app, "root", "wrong password")).to_equal("")
+        val amy = login(app, "amy", "battery+staple")
+        expect(amy).to_start_with("erp_session=")
+        expect(get(app, amy, "/", "").status).to_equal(200)
+        val forged = erp_handle(app, ErpRequest(method: "POST", path: "/parties", query: "", cookie: amy, body: "key=x&kind=customer&name=Evil"))
+        expect(forged.status).to_equal(403)
+        expect(send(app, amy, "/users", "u", "name=me&role=admin&password=longenough1").status).to_equal(403)
+        expect(send(app, amy, "/close", "c", "day=2026-01-31").status).to_equal(403)
+        send(app, amy, "/logout", "", "")
+        expect(header(get(app, amy, "/", ""), "Location")).to_equal("/login")
+
+describe "ERP working day":
+    it "runs quote to cash, survives a restart, and closes the month":
+        val app = boot("day")
+        val root = login(app, "root", "correct+horse")
+        setup(app, root)
+        val quoted = send(app, root, "/doc/new", "q1", "kind=quote&party=1&day=2026-01-08&due=2026-01-20&item1=1&qty1=10&descr2=Delivery&qty2=1&price2=5.00")
+        expect(header(quoted, "Location")).to_equal("/doc?id=2")
+        expect(header(send(app, root, "/quote/invoice", "q2", "doc=2&day=2026-01-10&due=2026-02-10"), "Location")).to_equal("/doc?id=3")
+        val invoice = get(app, root, "/doc", "id=3").body
+        expect(invoice).to_contain("INV-000001")
+        expect(invoice).to_contain("Acme &lt;b&gt;&amp; Søn")
+        expect(invoice).to_contain("32.50")
+        # double-click on the payment button: same key, one payment
+        expect(send(app, root, "/pay", "pay1", "doc=3&day=2026-01-15&amount=12.50&account=105").status).to_equal(303)
+        expect(send(app, root, "/pay", "pay1", "doc=3&day=2026-01-15&amount=12.50&account=105").status).to_equal(303)
+        expect(get(app, root, "/doc", "id=3").body).to_contain("20.00")
+        val rejected = send(app, root, "/pay", "pay2", "doc=3&day=2026-01-16&amount=20.01&account=105")
+        expect(rejected.status).to_equal(422)
+        expect(rejected.body).to_contain("exceeds the 20.00 due")
+        val before = get(app, root, "/export/trial.csv", "").body
+        app.store.db.close()
+        val again = erp_app_new(erp_open("build/server_app_day.db").unwrap(), false, "build/server_app_backups")
+        expect(get(again, root, "/export/trial.csv", "").body).to_equal(before)
+        expect(before).to_contain("110,\"Accounts Receivable\",asset,20.00")
+        expect(erp_check_books(again.store)).to_equal("")
+        expect(send(again, root, "/close", "c1", "day=2026-01-31").status).to_equal(303)
+        expect(send(again, root, "/pay", "pay3", "doc=3&day=2026-01-31&amount=20.00&account=100").body).to_contain("closed through 2026-01-31")
+        expect(send(again, root, "/pay", "pay4", "doc=3&day=2026-02-01&amount=20.00&account=100").status).to_equal(303)
+    it "renders every page and keeps half-filled lines from vanishing":
+        val app = boot("pages")
+        val root = login(app, "root", "correct+horse")
+        setup(app, root)
+        for page in [("/", ""), ("/docs", "kind=sale"), ("/docs", "kind=purchase"), ("/doc/new", "kind=sale"), ("/doc", "id=1"), ("/parties", ""), ("/statement", "party=2"), ("/items", ""), ("/journal", ""), ("/reports", ""), ("/ledger", "account=200"), ("/settings", "")]:
+            expect("{page.0} {get(app, root, page.0, page.1).status}").to_equal("{page.0} 200")
+        expect(get(app, root, "/nope", "").status).to_equal(404)
+        val half = send(app, root, "/doc/new", "h", "kind=sale&party=1&day=2026-01-08&due=2026-01-20&item1=1&qty1=1&descr2=Forgot")
+        expect(half.status).to_equal(422)
+        expect(half.body).to_contain("line 2 has no quantity")
+        expect(get(app, root, "/export/docs.csv", "").body).to_contain("BILL-000001,purchase,\"Mill\"")
+    it "writes a backup that opens and ties out":
+        val app = boot("backup")
+        val root = login(app, "root", "correct+horse")
+        setup(app, root)
+        val copy = erp_open(erp_backup(app).unwrap()).unwrap()
+        expect(erp_check_books(copy)).to_equal("")
