@@ -12,7 +12,8 @@ use std.io_runtime.{dir_create_all, file_delete}
 use server.store.{ErpStore, ErpCtx, erp_open, erp_set_meta}
 use server.auth.{erp_add_user}
 use server.books.{erp_check_books}
-use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_backup, erp_daily_backup}
+use server.store.{erp_query}
+use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_backup, erp_daily_backup, erp_client_key}
 
 fn boot(name: text) -> ErpApp:
     val path = "build/server_app_{name}.db"
@@ -87,6 +88,28 @@ describe "ERP access":
         expect(login(app, "root", "correct+horse")).to_equal("")
         val elsewhere = erp_handle(app, ErpRequest(method: "POST", path: "/login", query: "", cookie: "", body: "name=root&password=correct+horse", client: "10.0.0.2"))
         expect(elsewhere.status).to_equal(303)
+    it "counts sign-in failures per host, not per port or IPv6 address":
+        expect(erp_client_key("10.0.0.1:5555")).to_equal("10.0.0.1")
+        expect(erp_client_key("[2001:DB8:1:2:3::9]:443")).to_equal("2001:db8:1:2")
+        expect(erp_client_key("2001:db8::1")).to_equal("2001:db8:0:0")
+        expect(erp_client_key("::ffff:10.0.0.7")).to_equal("10.0.0.7")
+        expect(erp_client_key("")).to_equal("")
+    it "keeps no trace of a password form outside the password hash":
+        val app = boot("idem")
+        val root = login(app, "root", "correct+horse")
+        expect(send(app, root, "/users/password", "k1", "user=1&password=fresh+password").status).to_equal(303)
+        val rows = erp_query(app.store, "SELECT k FROM idem", []).unwrap()
+        expect(rows.len()).to_equal(0)
+    it "prints the contact as it was when the document was made, and credit notes":
+        val app = boot("snapshot")
+        val root = login(app, "root", "correct+horse")
+        setup(app, root)
+        send(app, root, "/sales", "s9", "party=1&day=2026-01-10&due=2026-01-20&descr1=Work&qty1=1&price1=50.00")
+        send(app, root, "/parties/edit", "e9", "party=1&name=Renamed+Ltd")
+        val page = get(app, root, "/doc", "id=1").body
+        expect(page.contains("Renamed Ltd")).to_equal(false)
+        expect(send(app, root, "/credit", "c9", "doc=1&line=1&qty=1&goods=0&day=2026-01-12&account=0&reason=wrong").status).to_equal(303)
+        expect(get(app, root, "/credit-note", "id=1").body).to_contain("Total credited")
     it "never drops a different form that carries an already used key":
         val app = boot("keys")
         val root = login(app, "root", "correct+horse")

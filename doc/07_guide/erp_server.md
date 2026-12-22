@@ -28,7 +28,8 @@ writes; restart the server then.
 1. Settings: company details and UTC offset (it decides what "today" is), then
    one user per person.
 2. Items: SKU, sale price, tax rate. Enter opening stock with a stock count;
-   an item's first count is credited to Owner Equity.
+   until an item is first bought or sold,
+   its counts go to Owner Equity.
 3. Contacts: customers and suppliers.
 4. Unpaid invoices and bills from the old system: enter each with its open
    amount on a description-only line, then move the totals out of this year's
@@ -55,11 +56,13 @@ writes; restart the server then.
   the goods. It reduces what is still owed; what was already paid is refunded
   from Cash or Bank.
 - A stock count is compared with today's quantity, so it cannot be dated before
-  the item's last movement.
+  the item's last movement, nor a sale or bill before the item's last count.
+- Documents keep the contact's name and address from the day they were made.
 - After "Close books" nothing can be dated on or before that day. A close
   cannot be undone.
-- Ten failed sign-ins from one address block that address for up to 15 minutes;
-  a hundred on one account lock the account.
+- Ten failed sign-ins from one address (IPv6: one /64 network) block
+  that address for up to 15 minutes. Accounts are never locked, so choose long
+  passwords.
 
 ## Backup, restore, check
 

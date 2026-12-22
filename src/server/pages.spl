@@ -8,7 +8,8 @@ use web.dashboard.{html_escape}
 use server.store.{ErpStore, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_one, erp_meta, erp_day_of, erp_today}
 use server.num.{erp_money, erp_qty}
 use server.auth.{ErpSession, erp_allowed, erp_roles}
-use server.books.{ErpBalance, erp_balances, erp_total_of, erp_check_books}
+use kernel.posting.{tax_payable_account}
+use server.books.{ERP_INPUT_TAX, ErpBalance, erp_balances, erp_total_of, erp_check_books}
 use std.database.sql.types.{DbRow}
 
 val ERP_PAGE_ROWS: i64 = 100
@@ -192,14 +193,31 @@ pub fn erp_new_doc_page(v: ErpView, kind: text, message: text) -> Result<text, t
     val hint = "<p>Leave price and tax empty to use the item's own. Lines without a quantity are ignored.</p>"
     Ok(erp_page(v, "New " + (if kind == "sale": "invoice" elif kind == "purchase": "bill" else: "quote"), erp_error_box(message) + hint + erp_form(v, "{kind}.post", "/doc/new", "Save", inner)))
 
+# Our details and the other side's, as they were when the document was made.
+fn erp_letterhead(v: ErpView, bill_to: text) -> text:
+    val to = bill_to.split("\n")
+    "<p>" + erp_e(erp_meta(v.store, "company")) + " " + erp_e(erp_meta(v.store, "company_tax_id")) + "<br>" + erp_e(erp_meta(v.store, "company_address")) + "</p><p><b>" + erp_e(to[0]) + "</b> " + erp_e(to[1]) + "<br>" + erp_e(to[2]) + "</p>"
+
+pub fn erp_credit_note_page(v: ErpView, id: i64) -> Result<text, text>:
+    val pay = erp_one(v.store, "SELECT doc_id, day, amount, entry_id FROM payments WHERE id = ? AND account = 0", [erp_i(id)], "credit note {id}")?
+    val d = erp_one(v.store, "SELECT number, bill_to FROM docs WHERE id = ?", [erp_i(erp_col(pay, "doc_id"))], "document")?
+    val memo = erp_txt(erp_one(v.store, "SELECT memo FROM entries WHERE id = ?", [erp_i(erp_col(pay, "entry_id"))], "entry")?, "memo")
+    var tax = 0
+    for ln in erp_query(v.store, "SELECT account, amount FROM lines WHERE entry_id = ?", [erp_i(erp_col(pay, "entry_id"))])?:
+        val account = erp_col(ln, "account")
+        if account == tax_payable_account() or account == ERP_INPUT_TAX: tax = tax + erp_col(ln, "amount")
+    if tax < 0: tax = 0 - tax
+    val total = erp_col(pay, "amount")
+    val body = erp_letterhead(v, erp_txt(d, "bill_to")) + "<p>Date " + erp_txt(pay, "day") + "</p><p>" + erp_e(memo) + "</p>" +
+        erp_table(["", "#" + erp_meta(v.store, "currency")], [[erp_c("Net"), erp_n(total - tax)], [erp_c("Tax"), erp_n(tax)]], [erp_c("Total credited"), erp_n(total)])
+    Ok(erp_page(v, "Credit note for " + erp_txt(d, "number"), body))
+
 pub fn erp_doc_page(v: ErpView, id: i64, message: text) -> Result<text, text>:
-    val d = erp_one(v.store, "SELECT kind, number, party_id, reference, day, due, subtotal, tax, total, paid, status FROM docs WHERE id = ?", [erp_i(id)], "document {id}")?
-    val p = erp_one(v.store, "SELECT name, email, tax_id, address FROM parties WHERE id = ?", [erp_i(erp_col(d, "party_id"))], "contact")?
+    val d = erp_one(v.store, "SELECT kind, number, bill_to, reference, day, due, subtotal, tax, total, paid, status FROM docs WHERE id = ?", [erp_i(id)], "document {id}")?
     val kind = erp_txt(d, "kind")
     val status = erp_txt(d, "status")
     val today = erp_today(v.store)
-    var body = erp_error_box(message) + "<p>" + erp_e(erp_meta(v.store, "company")) + " " + erp_e(erp_meta(v.store, "company_tax_id")) + "<br>" + erp_e(erp_meta(v.store, "company_address")) + "</p>"
-    body = body + "<p><b>" + erp_e(erp_txt(p, "name")) + "</b> " + erp_e(erp_txt(p, "tax_id")) + "<br>" + erp_e(erp_txt(p, "address")) + "</p>"
+    var body = erp_error_box(message) + erp_letterhead(v, erp_txt(d, "bill_to"))
     body = body + "<p>Date " + erp_txt(d, "day") + " &middot; Due " + erp_txt(d, "due") + " &middot; Status " + erp_e(status) + (if erp_txt(d, "reference") != "": " &middot; Ref " + erp_e(erp_txt(d, "reference")) else: "") + "</p>"
     var creditable: [(text, text)] = []
     var rows: [[ErpCell]] = []
@@ -214,7 +232,7 @@ pub fn erp_doc_page(v: ErpView, id: i64, message: text) -> Result<text, text>:
         val account = erp_col(pay, "account")
         val label = if account == 0: "Credit note" elif account == 100: "Cash" else: "Bank"
         val void_form = if erp_col(pay, "voided") == 1: "void" elif account == 0: "" elif erp_col(pay, "amount") < 0: "refund" else: erp_form(v, "payment.void", "/payment/void", "Void", erp_hidden("doc", "{id}") + erp_hidden("payment", "{erp_col(pay, "id")}") + erp_input("day", "Date", "date", today))
-        paid.push([erp_c(erp_txt(pay, "day")), erp_c(label), erp_n(erp_col(pay, "amount")), ErpCell(html: void_form, number: false)])
+        paid.push([erp_c(erp_txt(pay, "day")), if account == 0: erp_a("/credit-note?id={erp_col(pay, "id")}", label) else: erp_c(label), erp_n(erp_col(pay, "amount")), ErpCell(html: void_form, number: false)])
     if paid.len() > 0:
         body = body + "<h2>Payments and credits</h2>" + erp_table(["Date", "Account", "#Amount", ""], paid, [])
     if status == "open":

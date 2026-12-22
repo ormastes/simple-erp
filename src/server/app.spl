@@ -8,7 +8,7 @@ use server.store.{ErpStore, ErpCtx, erp_i, erp_col, erp_txt, erp_one, erp_set_me
 use server.num.{ERP_MAX_MONEY, ERP_MAX_QTY, erp_parse_decimal, erp_day_ok}
 use server.auth.{ErpSession, erp_allowed, erp_login, erp_logout, erp_session, erp_add_user, erp_set_password, erp_set_active}
 use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_account, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_check_books, erp_credit, erp_edit_item, erp_edit_party}
-use server.pages.{ErpView, erp_css, erp_login_page, erp_page, erp_error_box, erp_home, erp_docs_page, erp_new_doc_page, erp_doc_page, erp_parties_page, erp_statement_page, erp_items_page, erp_item_page, erp_journal_page, erp_reports_page, erp_ledger_page, erp_settings_page, erp_csv}
+use server.pages.{ErpView, erp_css, erp_login_page, erp_page, erp_error_box, erp_home, erp_docs_page, erp_new_doc_page, erp_doc_page, erp_parties_page, erp_statement_page, erp_items_page, erp_credit_note_page, erp_item_page, erp_journal_page, erp_reports_page, erp_ledger_page, erp_settings_page, erp_csv}
 use std.common.crypto.sha256.{sha256_text}
 use std.common.crypto.constant_time.{constant_time_compare}
 use std.nogc_sync_mut.io.crypto_sffi.{random_hex}
@@ -92,6 +92,19 @@ fn erp_content(body: text) -> text:
         if not part.starts_with("csrf="): kept.push(part)
     sha256_text(kept.join("&"))
 
+# What a sign-in failure is counted against: the address without its port, and
+# for IPv6 the /64 network, since one visitor holds a whole one.
+pub fn erp_client_key(addr: text) -> text:
+    var host = addr.trim().to_lower()
+    if host.starts_with("["): host = host.substring(1).split("]")[0]
+    val parts = host.split(":")
+    if parts.len() <= 2: return parts[0]
+    if host.contains("."): return parts[parts.len() - 1]      # ::ffff:1.2.3.4
+    var left = host.split("::")[0].split(":")
+    if left[0] == "": left = []
+    while left.len() < 4: left.push("0")
+    left[0:4].join(":")
+
 pub fn erp_handle(app: ErpApp, req: ErpRequest) -> ErpReply:
     if req.path == "/style.css": return ErpReply(status: 200, headers: [("Content-Type", "text/css; charset=utf-8"), ("Cache-Control", "max-age=3600")], body: erp_css())
     if req.path == "/healthz":
@@ -126,8 +139,10 @@ pub fn erp_handle(app: ErpApp, req: ErpRequest) -> ErpReply:
     if erp_f(form, "key") == "": return erp_html(400, erp_page(view, "Bad form", erp_error_box("The form is incomplete. Reload the page and try again.")))
     # The key covers the user, the form and its content: sending the same form
     # twice records it once, while two different forms from one page (or an
-    # edited one) are two requests, never silently dropped.
-    val ctx = ErpCtx(user_id: who.user_id, role: who.role, key: "{who.user_id}:{req.path}:" + erp_f(form, "key") + ":" + erp_content(req.body))
+    # edited one) are two requests, never silently dropped. Password forms get
+    # no key: a stored digest of one would let a file reader guess it cheaply,
+    # and repeating them is harmless.
+    val ctx = ErpCtx(user_id: who.user_id, role: who.role, key: if ["/users", "/users/password", "/password"].contains(req.path): "" else: "{who.user_id}:{req.path}:" + erp_f(form, "key") + ":" + erp_content(req.body))
     match erp_write(app, ctx, who, req.path, form):
         Ok(next): erp_go(next)
         Err(message):
@@ -144,12 +159,13 @@ fn erp_do_login(app0: ErpApp, req: ErpRequest, form: Dict<text, text>) -> ErpRep
     if window != app.login_window:
         app.login_window = window
         app.login_failures = {}
-    val failures = if app.login_failures.contains_key(req.client): app.login_failures[req.client] else: 0
+    val client = erp_client_key(req.client)
+    val failures = if app.login_failures.contains_key(client): app.login_failures[client] else: 0
     if failures >= ERP_LOGIN_FAILURES: return erp_html(429, erp_login_page("Too many failed sign-ins from your address; try again in 15 minutes."))
     match erp_login(app.store, erp_f(form, "name"), erp_f(form, "password")):
         Ok(token): ErpReply(status: 303, headers: [("Location", "/"), erp_set_cookie(app, token, 43200)], body: "")
         Err(e):
-            app.login_failures[req.client] = failures + 1
+            app.login_failures[client] = failures + 1
             # A database error is for the operator's log, not the visitor.
             if e.starts_with("database"): print "[erp] sign-in: {e}"
             erp_html(401, erp_login_page(if e.starts_with("database"): "Sign-in is unavailable; tell your administrator." else: e))
@@ -182,6 +198,7 @@ fn erp_get(v: ErpView, path: text, form: Dict<text, text>, message: text) -> Res
         "/parties": erp_parties_page(v, message)
         "/statement": erp_statement_page(v, erp_fi(form, "party"))
         "/items": erp_items_page(v, message)
+        "/credit-note": erp_credit_note_page(v, erp_fi(form, "id"))
         "/item": erp_item_page(v, erp_fi(form, "id"))
         "/journal": erp_journal_page(v, before, message)
         "/reports":
@@ -245,6 +262,7 @@ fn erp_write(app: ErpApp, ctx: ErpCtx, who: ErpSession, path: text, form: Dict<t
         "/credit":
             Ok("/doc?id={erp_credit(s, ctx, erp_fi(form, "line"), erp_fd(form, "qty", 3, ERP_MAX_QTY)?, erp_f(form, "goods") == "1", day, erp_fi(form, "account"), erp_f(form, "reason"))?}")
         "/items/edit":
+            if erp_f(form, "price").trim() == "": return Err("price is required")
             val _ = erp_edit_item(s, ctx, erp_fi(form, "item"), erp_f(form, "name"), erp_fd(form, "price", 2, ERP_MAX_MONEY)?, erp_fd(form, "tax", 2, 10000)?, erp_fd(form, "reorder", 3, ERP_MAX_QTY)?)?
             Ok("/items")
         "/parties/edit":

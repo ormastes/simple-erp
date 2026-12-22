@@ -12,11 +12,6 @@ use server.store.{ErpStore, ErpCtx, erp_t, erp_i, erp_col, erp_txt, erp_query, e
 # hashes; each stored hash carries its own count, so raising it is safe.
 val ERP_KDF_ROUNDS: i64 = 210000
 val ERP_SESSION_MICROS: i64 = 43200000000    # 12 hours
-# Per-address limits in app.spl stop ordinary guessing. This account lock only
-# answers an attack from many addresses, so a single visitor cannot lock out
-# a user on purpose.
-val ERP_LOCK_AFTER: i64 = 100
-val ERP_LOCK_MICROS: i64 = 900000000         # 15 minutes
 val ERP_MIN_PASSWORD: i64 = 10
 
 struct ErpSession:
@@ -86,7 +81,7 @@ fn erp_do_user(store: ErpStore, name: text, role: text, hashed: text) -> Result<
     if name == "": return Err("user name is required")
     if not erp_roles().contains(role): return Err("unknown role '{role}'")
     if erp_any(store, "SELECT id FROM users WHERE name = ?", [erp_t(name)])?: return Err("user '{name}' already exists")
-    erp_insert(store, "INSERT INTO users (name, role, pw, active, failed, locked_until) VALUES (?, ?, ?, 1, 0, 0)", [erp_t(name), erp_t(role), erp_t(hashed)])
+    erp_insert(store, "INSERT INTO users (name, role, pw, active) VALUES (?, ?, ?, 1)", [erp_t(name), erp_t(role), erp_t(hashed)])
 
 pub fn erp_set_password(store: ErpStore, ctx: ErpCtx, user_id: i64, password: text) -> Result<i64, text>:
     val hashed = erp_checked_hash(store, password)?
@@ -96,7 +91,7 @@ pub fn erp_set_password(store: ErpStore, ctx: ErpCtx, user_id: i64, password: te
 
 fn erp_do_password(store: ErpStore, user_id: i64, hashed: text) -> Result<i64, text>:
     val _ = erp_one(store, "SELECT id FROM users WHERE id = ?", [erp_i(user_id)], "user {user_id}")?
-    val _ = erp_exec(store, "UPDATE users SET pw = ?, failed = 0, locked_until = 0 WHERE id = ?", [erp_t(hashed), erp_i(user_id)])?
+    val _ = erp_exec(store, "UPDATE users SET pw = ? WHERE id = ?", [erp_t(hashed), erp_i(user_id)])?
     val _ = erp_exec(store, "DELETE FROM sessions WHERE user_id = ?", [erp_i(user_id)])?
     Ok(user_id)
 
@@ -120,26 +115,20 @@ fn erp_do_active(store: ErpStore, ctx: ErpCtx, user_id: i64, active: bool) -> Re
 pub fn erp_login(store: ErpStore, name: text, password: text) -> Result<text, text>:
     val bad = "wrong user name or password"
     val now = time_now_unix_micros()
-    val rows = erp_query(store, "SELECT id, pw, active, failed, locked_until FROM users WHERE name = ?", [erp_t(name.trim())])?
+    val rows = erp_query(store, "SELECT id, pw, active FROM users WHERE name = ?", [erp_t(name.trim())])?
     if password.len() > 200: return Err(bad)
     if rows.len() == 0:
         val _ = erp_kdf(password, "no-such-user", erp_rounds(store))   # same cost as a real check
         return Err(bad)
     val user = rows[0]
     val id = erp_col(user, "id")
-    # Same work and same answer whether locked, inactive or wrong.
-    if not erp_password_ok(password, erp_txt(user, "pw")) or erp_col(user, "active") == 0 or erp_col(user, "locked_until") > now:
-        if erp_col(user, "locked_until") > now: return Err(bad)
-        val failed = erp_col(user, "failed") + 1
-        val lock = if failed >= ERP_LOCK_AFTER: now + ERP_LOCK_MICROS else: 0
-        val _ = erp_exec(store, "UPDATE users SET failed = ?, locked_until = ? WHERE id = ?", [erp_i(if lock > 0: 0 else: failed), erp_i(lock), erp_i(id)])?
-        if lock > 0:
-            val _ = erp_audit(store, id, "user.locked", id, "")?
-        return Err(bad)
+    # Same work and same answer whether inactive or wrong. There is no account
+    # lock: it would let any visitor keep a user out. app.spl limits failures
+    # per client address instead.
+    if not erp_password_ok(password, erp_txt(user, "pw")) or erp_col(user, "active") == 0: return Err(bad)
     val token = erp_random(32)?
     val csrf = erp_random(16)?
     val _ = erp_exec(store, "DELETE FROM sessions WHERE expires < ?", [erp_i(now)])?
-    val _ = erp_exec(store, "UPDATE users SET failed = 0, locked_until = 0 WHERE id = ?", [erp_i(id)])?
     val _ = erp_exec(store, "INSERT INTO sessions (token_hash, user_id, csrf, expires) VALUES (?, ?, ?, ?)",
         [erp_t(sha256_text(token)), erp_i(id), erp_t(csrf), erp_i(now + ERP_SESSION_MICROS)])?
     val _ = erp_audit(store, id, "user.login", id, "")?
