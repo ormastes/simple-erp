@@ -1,0 +1,255 @@
+# ERP Server — durable store
+#
+# One company = one database file = one server process. That is the tenancy
+# model: two companies never share a file, so no query can leak across them.
+# Every write goes through erp_begin / erp_finish: the business rows, the
+# audit row and the idempotency key commit together or not at all.
+
+use std.database.pure_sql.{PureDatabase}
+use std.database.sql.types.{DbValue, DbRow}
+use std.common.crypto.sha256.{sha256_text}
+use std.common.time_utils.{timestamp_get_year, timestamp_get_month, timestamp_get_day}
+use std.io_runtime.{time_now_unix_micros}
+use std.nogc_sync_mut.io.file_ops.{file_lock}
+
+val ERP_SCHEMA_VERSION: i64 = 1
+
+class ErpStore:
+    db: PureDatabase
+    path: text
+
+# Who is acting, and the idempotency key of the submitted form ("" for CLI).
+struct ErpCtx:
+    val user_id: i64
+    val role: text
+    val key: text
+
+pub fn erp_t(s: text) -> DbValue:
+    DbValue.Text(value: s)
+
+pub fn erp_i(n: i64) -> DbValue:
+    DbValue.Integer(value: n)
+
+# A column the query did not select is a programming error. Stopping is safer
+# than carrying a made-up zero into the books. (All columns are NOT NULL.)
+pub fn erp_col(row: DbRow, name: text) -> i64:
+    match row.get_int(name):
+        Some(n): n
+        nil: panic("erp: no integer column '{name}' in this row")
+
+pub fn erp_txt(row: DbRow, name: text) -> text:
+    match row.get_text(name):
+        Some(s): s
+        nil: panic("erp: no text column '{name}' in this row")
+
+fn erp_schema() -> [text]:
+    [
+        "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, pw TEXT NOT NULL, active INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, csrf TEXT NOT NULL, expires INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS idem (k TEXT PRIMARY KEY, action TEXT NOT NULL, ref INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, user_id INTEGER NOT NULL, action TEXT NOT NULL, ref INTEGER NOT NULL, detail TEXT NOT NULL, hash TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS parties (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, tax_id TEXT NOT NULL, address TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, sku TEXT NOT NULL, name TEXT NOT NULL, price INTEGER NOT NULL, tax_bps INTEGER NOT NULL, stocked INTEGER NOT NULL, qty INTEGER NOT NULL, value INTEGER NOT NULL, reorder INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY, day TEXT NOT NULL, memo TEXT NOT NULL, source TEXT NOT NULL, ref INTEGER NOT NULL, user_id INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS lines (id INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL, day TEXT NOT NULL, account INTEGER NOT NULL, amount INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, number TEXT NOT NULL, party_id INTEGER NOT NULL, bill_to TEXT NOT NULL, reference TEXT NOT NULL, day TEXT NOT NULL, due TEXT NOT NULL, subtotal INTEGER NOT NULL, tax INTEGER NOT NULL, total INTEGER NOT NULL, paid INTEGER NOT NULL, status TEXT NOT NULL, entry_id INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS doc_lines (id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL, item_id INTEGER NOT NULL, descr TEXT NOT NULL, qty INTEGER NOT NULL, price INTEGER NOT NULL, tax_bps INTEGER NOT NULL, amount INTEGER NOT NULL, tax INTEGER NOT NULL, cost INTEGER NOT NULL, credited INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE IF NOT EXISTS payments (id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL, day TEXT NOT NULL, amount INTEGER NOT NULL, account INTEGER NOT NULL, entry_id INTEGER NOT NULL, voided INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS moves (id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL, day TEXT NOT NULL, qty INTEGER NOT NULL, value INTEGER NOT NULL, source TEXT NOT NULL, ref INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS lines_entry ON lines (entry_id)",
+        "CREATE INDEX IF NOT EXISTS doc_lines_doc ON doc_lines (doc_id)",
+        "CREATE INDEX IF NOT EXISTS moves_item ON moves (item_id)",
+        "CREATE INDEX IF NOT EXISTS payments_doc ON payments (doc_id)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS users_name ON users (name)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS items_sku ON items (sku)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS docs_number ON docs (number)"
+    ]
+
+# The standard chart. 110/120/200 are control accounts: only documents and
+# stock movements may post to them (see erp_post_journal), so they always tie
+# to the invoice and stock lists.
+fn erp_chart() -> [(i64, text, text)]:
+    [
+        (100, "Cash", "asset"), (105, "Bank", "asset"), (110, "Accounts Receivable", "asset"),
+        (120, "Inventory", "asset"), (130, "Input Tax Recoverable", "asset"), (150, "Fixed Assets", "asset"),
+        (200, "Accounts Payable", "liability"), (210, "Tax Payable", "liability"), (220, "Loans", "liability"),
+        (300, "Owner Equity", "equity"), (310, "Retained Earnings", "equity"),
+        (400, "Sales Revenue", "revenue"), (410, "Other Income", "revenue"),
+        (500, "Cost of Goods Sold", "expense"), (510, "Operating Expense", "expense"),
+        (520, "Payroll Expense", "expense"), (530, "Inventory Adjustment", "expense")
+    ]
+
+pub fn erp_query(store: ErpStore, sql: text, params: [DbValue]) -> Result<[DbRow], text>:
+    match store.db.query(sql, params):
+        Ok(rows): Ok(rows)
+        Err(e): Err("database read failed: {e}")
+
+# True when the query finds a row. (`erp_query(..)?.len()` would parse `?.` as
+# optional chaining, which native code rejects on a Result.)
+pub fn erp_any(store: ErpStore, sql: text, params: [DbValue]) -> Result<bool, text>:
+    val rows = erp_query(store, sql, params)?
+    Ok(rows.len() > 0)
+
+pub fn erp_exec(store: ErpStore, sql: text, params: [DbValue]) -> Result<i64, text>:
+    match store.db.exec(sql, params):
+        Ok(n): Ok(n)
+        Err(e): Err("database write failed: {e}")
+
+# INSERT and return the new row id.
+pub fn erp_insert(store: ErpStore, sql: text, params: [DbValue]) -> Result<i64, text>:
+    val _ = erp_exec(store, sql, params)?
+    Ok(store.db.last_insert_rowid())
+
+# Exactly one row, or a readable error naming what was missing.
+pub fn erp_one(store: ErpStore, sql: text, params: [DbValue], what: text) -> Result<DbRow, text>:
+    val rows = erp_query(store, sql, params)?
+    if rows.len() == 0:
+        return Err("{what} not found")
+    Ok(rows[0])
+
+pub fn erp_sum(store: ErpStore, sql: text, params: [DbValue]) -> Result<i64, text>:
+    val rows = erp_query(store, sql, params)?
+    if rows.len() == 0:
+        return Ok(0)
+    Ok(rows[0].get_int("s") ?? 0)   # SUM over no rows is NULL
+
+pub fn erp_meta(store: ErpStore, key: text) -> text:
+    match erp_query(store, "SELECT v FROM meta WHERE k = ?", [erp_t(key)]):
+        Ok(rows):
+            if rows.len() == 0: "" else: erp_txt(rows[0], "v")
+        Err(_): ""
+
+pub fn erp_set_meta(store: ErpStore, key: text, value: text) -> Result<i64, text>:
+    val n = erp_exec(store, "UPDATE meta SET v = ? WHERE k = ?", [erp_t(value), erp_t(key)])?
+    if n > 0:
+        return Ok(n)
+    erp_exec(store, "INSERT INTO meta (k, v) VALUES (?, ?)", [erp_t(key), erp_t(value)])
+
+# Takes ownership of the company file until this process ends. The engine
+# allows several processes, but each keeps its own copy in memory, so a second
+# one would make the first refuse writes and show old data.
+pub fn erp_own(path: text) -> Result<i64, text>:
+    val handle = file_lock(path + ".owner.lock", 0)
+    if handle < 0: return Err("{path} is in use by a running erp-server (or its directory is not writable)")
+    Ok(handle)
+
+pub fn erp_open(path: text) -> Result<ErpStore, text>:
+    val db = match PureDatabase.open(path):
+        Ok(opened): opened
+        Err(e): return Err("cannot open database {path} (the directory must exist and be writable): {e}")
+    val store = ErpStore(db: db, path: path)
+    # A version check must precede any DDL: an older server must not touch a
+    # newer company file.
+    match erp_query(store, "SELECT v FROM meta WHERE k = ?", [erp_t("schema_version")]):
+        Ok(rows):
+            if rows.len() > 0:
+                val found = erp_txt(rows[0], "v")
+                if found != "{ERP_SCHEMA_VERSION}":
+                    return Err("database {path} has schema version {found}; this server needs {ERP_SCHEMA_VERSION}")
+                return Ok(store)
+        Err(_): pass
+    val _ = erp_exec(store, "BEGIN", [])?
+    match erp_create_schema(store):
+        Ok(_): pass
+        Err(e):
+            val _ = erp_exec(store, "ROLLBACK", [])
+            return Err(e)
+    val _ = erp_exec(store, "COMMIT", [])?
+    Ok(store)
+
+fn erp_create_schema(store: ErpStore) -> Result<i64, text>:
+    for ddl in erp_schema():
+        val _ = erp_exec(store, ddl, [])?
+    for acct in erp_chart():
+        val _ = erp_exec(store, "INSERT INTO accounts (id, name, kind) VALUES (?, ?, ?)", [erp_i(acct.0), erp_t(acct.1), erp_t(acct.2)])?
+    val _ = erp_set_meta(store, "currency", "USD")?
+    val _ = erp_set_meta(store, "company", "My Company")?
+    val _ = erp_set_meta(store, "closed_through", "")?
+    erp_set_meta(store, "schema_version", "{ERP_SCHEMA_VERSION}")
+
+# --- transactions -----------------------------------------------------------
+
+# Opens the transaction and claims the idempotency key. Returns the id the
+# same key produced earlier (> 0) when this is a repeat: the caller returns it
+# unchanged, so a double-click or a resend after a lost reply posts once.
+pub fn erp_begin(store: ErpStore, ctx: ErpCtx, action: text) -> Result<i64, text>:
+    if ctx.key != "":
+        val seen = erp_query(store, "SELECT action, ref FROM idem WHERE k = ?", [erp_t(ctx.key)])?
+        if seen.len() > 0:
+            if erp_txt(seen[0], "action") != action:
+                return Err("this form was already used for another action; reload the page")
+            return Ok(erp_col(seen[0], "ref"))
+    val _ = erp_exec(store, "BEGIN", [])?
+    Ok(0)
+
+# Commits `outcome` with its audit row and idempotency key, or rolls back.
+pub fn erp_finish(store: ErpStore, ctx: ErpCtx, action: text, detail: text, outcome: Result<i64, text>) -> Result<i64, text>:
+    val ref_id = match outcome:
+        Ok(id): id
+        Err(e):
+            val _ = erp_exec(store, "ROLLBACK", [])
+            return Err(e)
+    match erp_seal(store, ctx, action, detail, ref_id):
+        Ok(_): pass
+        Err(e):
+            val _ = erp_exec(store, "ROLLBACK", [])
+            return Err(e)
+    match erp_exec(store, "COMMIT", []):
+        Ok(_): Ok(ref_id)
+        Err(e):
+            val _ = erp_exec(store, "ROLLBACK", [])
+            Err(e)
+
+fn erp_seal(store: ErpStore, ctx: ErpCtx, action: text, detail: text, ref_id: i64) -> Result<i64, text>:
+    val _ = erp_audit(store, ctx.user_id, action, ref_id, detail)?
+    if ctx.key == "":
+        return Ok(ref_id)
+    erp_exec(store, "INSERT INTO idem (k, action, ref) VALUES (?, ?, ?)", [erp_t(ctx.key), erp_t(action), erp_i(ref_id)])
+
+# --- audit ------------------------------------------------------------------
+
+fn erp_audit_hash(prev: text, at: i64, user_id: i64, action: text, ref_id: i64, detail: text) -> text:
+    # detail is last and the other fields cannot contain "|", so the join is
+    # unambiguous.
+    sha256_text("{prev}|{at}|{user_id}|{action}|{ref_id}|" + detail)
+
+# Each row hashes the previous one: an edited or removed row breaks the chain.
+pub fn erp_audit(store: ErpStore, user_id: i64, action: text, ref_id: i64, detail: text) -> Result<i64, text>:
+    val last = erp_query(store, "SELECT hash FROM audit ORDER BY id DESC LIMIT 1", [])?
+    val prev = if last.len() == 0: "" else: erp_txt(last[0], "hash")
+    val at = time_now_unix_micros()
+    val hash = erp_audit_hash(prev, at, user_id, action, ref_id, detail)
+    erp_insert(store, "INSERT INTO audit (at, user_id, action, ref, detail, hash) VALUES (?, ?, ?, ?, ?, ?)",
+        [erp_i(at), erp_i(user_id), erp_t(action), erp_i(ref_id), erp_t(detail), erp_t(hash)])
+
+# "" when the chain verifies, else the first bad row.
+pub fn erp_audit_check(store: ErpStore) -> text:
+    val rows = match erp_query(store, "SELECT id, at, user_id, action, ref, detail, hash FROM audit ORDER BY id", []):
+        Ok(found): found
+        Err(e): return e
+    var prev = ""
+    for row in rows:
+        val want = erp_audit_hash(prev, erp_col(row, "at"), erp_col(row, "user_id"), erp_txt(row, "action"), erp_col(row, "ref"), erp_txt(row, "detail"))
+        if want != erp_txt(row, "hash"):
+            return "audit row {erp_col(row, "id")} was altered"
+        prev = want
+    ""
+
+# --- dates ------------------------------------------------------------------
+
+fn erp_pad2(n: i64) -> text:
+    if n < 10: "0{n}" else: "{n}"
+
+pub fn erp_day_of(micros: i64) -> text:
+    "{timestamp_get_year(micros)}-{erp_pad2(timestamp_get_month(micros))}-{erp_pad2(timestamp_get_day(micros))}"
+
+# The company's calendar day: "utc_offset_minutes" is a setting, so early
+# morning entries in Seoul are not dated yesterday.
+pub fn erp_today(store: ErpStore) -> text:
+    erp_day_in(store, 0)
+
+pub fn erp_day_in(store: ErpStore, days: i64) -> text:
+    val offset = erp_meta(store, "utc_offset_minutes").to_int() ?? 0
+    erp_day_of(time_now_unix_micros() + offset * 60000000 + days * 86400000000)

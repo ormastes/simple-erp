@@ -1,0 +1,208 @@
+# @cover src/server/books.spl 80%
+"""
+# ERP Server Books
+
+The durable books behind the ERP server: documents, payments, stock and
+periods post balanced entries, survive a reopen, and refuse anything that
+would make the ledger disagree with the invoices or the shelf.
+"""
+
+use std.spec
+use std.io_runtime.{dir_create_all, file_delete}
+use server.store.{erp_day_in, ErpStore, ErpCtx, erp_open, erp_query, erp_exec, erp_i, erp_t, erp_col, erp_txt, erp_audit_check}
+use server.num.{erp_parse_decimal, erp_money, erp_qty, erp_mul_div, erp_day_ok}
+use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_credit, erp_balances, erp_check_books}
+
+fn ctx(key: text) -> ErpCtx:
+    ErpCtx(user_id: 1, role: "admin", key: key)
+
+fn fresh(name: text) -> ErpStore:
+    val path = "build/server_books_{name}.db"
+    dir_create_all("build")
+    for suffix in ["", ".wal", ".commit.lock"]:
+        file_delete(path + suffix)
+    erp_open(path).unwrap()
+
+fn err_of(r: Result<i64, text>) -> text:
+    match r:
+        Ok(id): "ok {id}"
+        Err(e): e
+
+fn balance(store: ErpStore, account: i64) -> i64:
+    for b in erp_balances(store, "", "9999-12-31").unwrap():
+        if b.account == account: return b.amount
+    0
+
+# customer 1, supplier 2, stocked item 1 (10% tax), service item 2
+fn trading(name: text) -> ErpStore:
+    val s = fresh(name)
+    erp_add_party(s, ctx(""), "customer", "Acme | \"Sons\"\nLtd", "a@b.c", "", "").unwrap()
+    erp_add_party(s, ctx(""), "supplier", "Mill's", "", "", "").unwrap()
+    erp_add_item(s, ctx(""), "BOLT", "Bolt", 250, 1000, true, 5000).unwrap()
+    erp_add_item(s, ctx(""), "HOUR", "Consulting", 10000, 0, false, 0).unwrap()
+    s
+
+fn ln(item: i64, qty: i64, price: i64) -> ErpDocLine:
+    ErpDocLine(item_id: item, descr: "", qty: qty, price: price, tax_bps: if item == 1: 1000 else: 0)
+
+fn buy(s: ErpStore, bill: text, qty: i64, price: i64) -> Result<i64, text>:
+    erp_add_doc(s, ctx(""), "purchase", 2, bill, "2026-01-05", "2026-02-05", [ln(1, qty, price)])
+
+fn sell(s: ErpStore, key: text, qty: i64) -> Result<i64, text>:
+    erp_add_doc(s, ctx(key), "sale", 1, "", "2026-01-10", "2026-02-10", [ln(1, qty, 250), ln(2, 1500, 10000)])
+
+describe "ERP exact numbers":
+    it "parses and prints money without losing a digit":
+        expect(erp_parse_decimal("12.3", 2, 1000000).unwrap()).to_equal(1230)
+        expect(erp_parse_decimal("-0.05", 2, 1000000).unwrap()).to_equal(-5)
+        expect(erp_parse_decimal("1.005", 2, 1000000).is_err()).to_equal(true)
+        expect(erp_parse_decimal("1e5", 2, 1000000).is_err()).to_equal(true)
+        expect(erp_parse_decimal("99999999999999999999", 2, 1000000).is_err()).to_equal(true)
+        expect(erp_money(-5)).to_equal("-0.05")
+        expect(erp_qty(1500)).to_equal("1.5")
+        expect(erp_mul_div(100000000000, 1000000000, 1000)).to_equal(100000000000000000)
+    it "accepts only real calendar days":
+        expect(erp_day_ok("2028-02-29")).to_equal(true)
+        expect(erp_day_ok("2026-02-29")).to_equal(false)
+        expect(erp_day_ok("2026-1-01")).to_equal(false)
+
+describe "ERP trading cycle":
+    it "posts purchase, sale, partial payment and cost of goods":
+        val s = trading("cycle")
+        buy(s, "B-1", 10000, 100).unwrap()
+        buy(s, "B-2", 5000, 130).unwrap()
+        val inv = sell(s, "", 4000).unwrap()
+        # stock value 1000 + 650 = 1650 over 15; 4 units cost 440
+        expect(balance(s, 500)).to_equal(440)
+        expect(balance(s, 120)).to_equal(1210)
+        # 4 x 2.50 + 1.5 h x 100.00 = 160.00, tax 10% on bolts only = 1.00
+        expect(balance(s, 110)).to_equal(16100)
+        expect(balance(s, 210)).to_equal(-100)
+        erp_pay(s, ctx(""), inv, "2026-01-11", 6100, 105).unwrap()
+        expect(balance(s, 110)).to_equal(10000)
+        expect(err_of(erp_pay(s, ctx(""), inv, "2026-01-12", 10001, 105))).to_contain("exceeds the 100.00 due")
+        expect(erp_check_books(s)).to_equal("")
+    it "refuses to sell stock that is not there and leaves nothing behind":
+        val s = trading("oversell")
+        buy(s, "B-1", 1000, 100).unwrap()
+        expect(err_of(sell(s, "", 2000))).to_contain("not enough stock of BOLT")
+        expect(erp_query(s, "SELECT id FROM docs WHERE kind = ?", [erp_t("sale")]).unwrap().len()).to_equal(0)
+        expect(erp_txt(erp_query(s, "SELECT number FROM docs WHERE id = ?", [erp_i(sell(s, "", 500).unwrap())]).unwrap()[0], "number")).to_equal("INV-000001")
+        expect(erp_check_books(s)).to_equal("")
+    it "posts a repeated form once, also after a restart":
+        val s = trading("idem")
+        buy(s, "B-1", 9000, 100).unwrap()
+        val first = sell(s, "form-1", 1000).unwrap()
+        expect(sell(s, "form-1", 1000).unwrap()).to_equal(first)
+        s.db.close()
+        val again = erp_open("build/server_books_idem.db").unwrap()
+        expect(sell(again, "form-1", 1000).unwrap()).to_equal(first)
+        expect(balance(again, 110)).to_equal(15275)
+        expect(erp_txt(erp_query(again, "SELECT name FROM parties WHERE id = 1", []).unwrap()[0], "name")).to_equal("Acme | \"Sons\"\nLtd")
+        expect(erp_check_books(again)).to_equal("")
+    it "rejects the same supplier bill twice":
+        val s = trading("twin")
+        buy(s, "B-1", 1000, 100).unwrap()
+        expect(err_of(buy(s, "B-1", 1000, 100))).to_contain("already entered as BILL-000001")
+    it "turns a quote into one invoice":
+        val s = trading("quote")
+        val q = erp_add_doc(s, ctx(""), "quote", 1, "", "2026-01-02", "2026-01-30", [ln(2, 2000, 9000)]).unwrap()
+        expect(balance(s, 400)).to_equal(0)
+        erp_invoice_quote(s, ctx(""), q, "2026-01-03", "2026-02-03").unwrap()
+        expect(balance(s, 400)).to_equal(-18000)
+        expect(err_of(erp_invoice_quote(s, ctx(""), q, "2026-01-03", "2026-02-03"))).to_contain("already invoiced")
+
+describe "ERP corrections":
+    it "voids a sale by reversal and returns the goods at cost":
+        val s = trading("voidsale")
+        buy(s, "B-1", 3000, 100).unwrap()
+        val inv = sell(s, "", 1000).unwrap()
+        val pay = erp_pay(s, ctx(""), inv, "2026-01-11", 500, 100).unwrap()
+        expect(err_of(erp_void_doc(s, ctx(""), inv, "2026-01-12", "wrong customer"))).to_contain("void them first")
+        erp_void_payment(s, ctx(""), pay, "2026-01-12").unwrap()
+        erp_void_doc(s, ctx(""), inv, "2026-01-12", "wrong customer").unwrap()
+        expect(balance(s, 400)).to_equal(0)
+        expect(balance(s, 120)).to_equal(300)
+        expect(erp_check_books(s)).to_equal("")
+    it "voids a purchase after the average cost moved and still ties out":
+        val s = trading("voidbuy")
+        val b1 = buy(s, "B-1", 3000, 100).unwrap()
+        buy(s, "B-2", 3000, 201).unwrap()
+        erp_void_doc(s, ctx(""), b1, "2026-01-12", "returned").unwrap()
+        expect(erp_check_books(s)).to_equal("")
+        expect(balance(s, 200)).to_equal(-663)
+    it "adjusts stock to a count":
+        val s = trading("count")
+        expect(err_of(erp_count_stock(s, ctx(""), 1, "2026-01-01", 7000, 0, "opening"))).to_contain("unit cost is required")
+        erp_count_stock(s, ctx(""), 1, "2026-01-01", 7000, 33, "opening").unwrap()
+        erp_count_stock(s, ctx(""), 1, "2026-01-02", 6000, 0, "breakage").unwrap()
+        expect(balance(s, 120)).to_equal(198)
+        expect(erp_check_books(s)).to_equal("")
+
+describe "ERP controls":
+    it "keeps manual journals balanced and off control accounts":
+        val s = fresh("journal")
+        expect(err_of(erp_post_journal(s, ctx(""), "2026-01-01", "x", [ErpPost(account: 100, amount: 5), ErpPost(account: 300, amount: -4)]))).to_contain("off by 0.01")
+        expect(err_of(erp_post_journal(s, ctx(""), "2026-01-01", "x", [ErpPost(account: 110, amount: 5), ErpPost(account: 300, amount: -5)]))).to_contain("cannot be posted directly")
+        erp_post_journal(s, ctx(""), "2026-01-01", "Capital", [ErpPost(account: 105, amount: 500000), ErpPost(account: 300, amount: -500000)]).unwrap()
+        expect(balance(s, 105)).to_equal(500000)
+    it "credits part of a paid invoice, refunds it and restocks the goods":
+        val s = trading("credit")
+        buy(s, "77", 10000, 100).unwrap()
+        sell(s, "", 3000).unwrap()                                  # 3 bolts + 1.5 h
+        val total = 825 + 15000
+        erp_pay(s, ctx(""), 2, "2026-01-11", total, 105).unwrap()
+        val line = 2                                               # line 1 is the bill's
+        expect(err_of(erp_credit(s, ctx(""), line, 1000, true, "2026-01-12", 0, "bent"))).to_contain("choose the account")
+        erp_credit(s, ctx(""), line, 1000, true, "2026-01-12", 105, "bent").unwrap()
+        erp_credit(s, ctx(""), line, 2000, true, "2026-01-12", 105, "bent too").unwrap()
+        expect(err_of(erp_credit(s, ctx(""), line, 1, true, "2026-01-12", 105, "again"))).to_contain("can be credited")
+        expect(balance(s, 105)).to_equal(15000)
+        expect(balance(s, 110)).to_equal(0)
+        expect(balance(s, 120)).to_equal(1000)
+        expect(balance(s, 210)).to_equal(0)
+        expect(balance(s, 400)).to_equal(-15000)
+        expect(erp_void_payment(s, ctx(""), 1, "2026-01-13").is_err()).to_equal(true)
+        expect(erp_void_doc(s, ctx(""), 2, "2026-01-13", "x").is_err()).to_equal(true)
+        expect(erp_check_books(s)).to_equal("")
+    it "reduces what an unpaid bill owes when goods go back to the supplier":
+        val s = trading("debit")
+        buy(s, "77", 10000, 100).unwrap()
+        erp_credit(s, ctx(""), 1, 4000, true, "2026-01-12", 0, "wrong size").unwrap()
+        expect(balance(s, 200)).to_equal(-660)
+        expect(buy(s, "77", 10000, 100).is_err()).to_equal(true)
+        erp_credit(s, ctx(""), 1, 6000, true, "2026-01-12", 0, "all of it").unwrap()
+        expect(balance(s, 200)).to_equal(0)
+        buy(s, "77", 10000, 100).unwrap()
+        expect(balance(s, 120)).to_equal(1000)
+        expect(erp_check_books(s)).to_equal("")
+    it "treats a first count as opening equity and refuses a backdated count":
+        val s = trading("opening")
+        erp_count_stock(s, ctx(""), 1, "2026-01-01", 100000, 100, "opening stock").unwrap()
+        expect(balance(s, 300)).to_equal(-10000)
+        erp_count_stock(s, ctx(""), 1, "2026-01-01", 10000, 0, "typing error").unwrap()
+        expect(balance(s, 300)).to_equal(-1000)
+        erp_count_stock(s, ctx(""), 1, "2026-01-01", 100000, 0, "right first time").unwrap()
+        expect(balance(s, 530)).to_equal(0)
+        sell(s, "", 10000).unwrap()
+        expect(err_of(erp_count_stock(s, ctx(""), 1, "2026-01-02", 100000, 0, "late"))).to_contain("on or after")
+        expect(err_of(erp_count_stock(s, ctx(""), 1, erp_day_in(s, 2), 100000, 0, "typing error"))).to_contain("in the future")
+        erp_count_stock(s, ctx(""), 1, "2026-01-20", 80000, 0, "month end").unwrap()
+        expect(err_of(sell(s, "", 10000))).to_contain("was counted on 2026-01-20")
+        expect(err_of(erp_pay(s, ctx(""), 1, "2099-01-01", 100, 105))).to_contain("more than a month ahead")
+        expect(erp_check_books(s)).to_equal("")
+    it "refuses any posting into a closed period":
+        val s = trading("close")
+        expect(erp_close_through(s, ctx(""), "2999-01-01").is_err()).to_equal(true)
+        val bill = buy(s, "B-1", 1000, 100).unwrap()
+        erp_close_through(s, ctx(""), "2026-01-31").unwrap()
+        expect(err_of(buy(s, "B-2", 1000, 100))).to_contain("closed through 2026-01-31")
+        expect(err_of(erp_pay(s, ctx(""), bill, "2026-01-31", 110, 100))).to_contain("closed through")
+        expect(err_of(erp_void_doc(s, ctx(""), bill, "2026-01-20", "late"))).to_contain("closed through")
+        erp_pay(s, ctx(""), bill, "2026-02-01", 110, 100).unwrap()
+        expect(erp_check_books(s)).to_equal("")
+    it "detects an edited audit row":
+        val s = trading("audit")
+        expect(erp_audit_check(s)).to_equal("")
+        erp_exec(s, "UPDATE audit SET detail = ? WHERE id = 2", [erp_t("nobody")]).unwrap()
+        expect(erp_audit_check(s)).to_contain("audit row 2")

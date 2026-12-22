@@ -1,0 +1,61 @@
+# @cover src/server/auth.spl 80%
+"""
+# ERP Server Sign-in
+
+Passwords are salted and slow-hashed, sessions are revocable, repeated
+failures lock the account, and roles fail closed.
+"""
+
+use std.spec
+use std.io_runtime.{dir_create_all, file_delete}
+use server.store.{ErpStore, ErpCtx, erp_open, erp_query, erp_exec, erp_txt, erp_set_meta}
+use server.auth.{erp_allowed, erp_add_user, erp_set_password, erp_set_active, erp_login, erp_session, erp_logout, erp_password_ok}
+
+fn admin_ctx() -> ErpCtx:
+    ErpCtx(user_id: 1, role: "admin", key: "")
+
+fn with_users(name: text) -> ErpStore:
+    val path = "build/server_auth_{name}.db"
+    dir_create_all("build")
+    for suffix in ["", ".wal", ".commit.lock"]:
+        file_delete(path + suffix)
+    val s = erp_open(path).unwrap()
+    erp_set_meta(s, "kdf_rounds", "50").unwrap()
+    erp_add_user(s, admin_ctx(), "root", "admin", "correct horse").unwrap()
+    erp_add_user(s, admin_ctx(), "amy", "sales", "battery staple").unwrap()
+    s
+
+describe "ERP sign-in":
+    it "opens a session only for the right password and never stores secrets":
+        val s = with_users("login")
+        val token = erp_login(s, "amy", "battery staple").unwrap()
+        expect(erp_session(s, token).unwrap().role).to_equal("sales")
+        expect(erp_login(s, "amy", "battery stable").is_err()).to_equal(true)
+        expect(erp_login(s, "nobody", "battery staple").is_err()).to_equal(true)
+        expect(erp_session(s, token + "0").is_none()).to_equal(true)
+        val pw = erp_txt(erp_query(s, "SELECT pw FROM users WHERE id = 2", []).unwrap()[0], "pw")
+        expect(pw.contains("battery")).to_equal(false)
+        expect(erp_password_ok("battery staple", pw)).to_equal(true)
+        expect(erp_txt(erp_query(s, "SELECT token_hash FROM sessions", []).unwrap()[0], "token_hash") == token).to_equal(false)
+        erp_logout(s, token)
+        expect(erp_session(s, token).is_none()).to_equal(true)
+    it "ends sessions on password change and deactivation":
+        val s = with_users("revoke")
+        val t1 = erp_login(s, "amy", "battery staple").unwrap()
+        erp_set_password(s, admin_ctx(), 2, "another password").unwrap()
+        expect(erp_session(s, t1).is_none()).to_equal(true)
+        val t2 = erp_login(s, "amy", "another password").unwrap()
+        erp_set_active(s, admin_ctx(), 2, false).unwrap()
+        expect(erp_session(s, t2).is_none()).to_equal(true)
+        expect(erp_login(s, "amy", "another password").is_err()).to_equal(true)
+    it "never locks a user out because of someone else's failures":
+        val s = with_users("lock")
+        for attempt in 0..20:
+            expect(erp_login(s, "amy", "guess number {attempt}").is_err()).to_equal(true)
+        expect(erp_login(s, "amy", "battery staple").is_ok()).to_equal(true)
+    it "denies unknown roles and actions outside the role":
+        expect(erp_allowed("sales", "sale.post")).to_equal(true)
+        expect(erp_allowed("sales", "purchase.post")).to_equal(false)
+        expect(erp_allowed("viewer", "sale.post")).to_equal(false)
+        expect(erp_allowed("accountant", "user.add")).to_equal(false)
+        expect(erp_allowed("root", "read")).to_equal(false)

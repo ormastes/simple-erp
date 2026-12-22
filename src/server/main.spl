@@ -1,0 +1,174 @@
+# ERP Server — command line and listener
+#
+#   erp-server init    --db FILE [--company NAME] [--currency CODE]
+#   erp-server serve   --db FILE [--listen 127.0.0.1:8080] [--behind-https] [--backups DIR]
+#                      [--restart-at MB]
+#   erp-server check   --db FILE
+#   erp-server passwd  --db FILE --user NAME
+#
+# init and passwd read the password from the ERP_PASSWORD environment
+# variable, so it never appears in the process list or shell history.
+#
+# The listener speaks plain HTTP. It binds loopback only unless
+# --behind-https is given; that flag states that a TLS proxy is in front and
+# marks the session cookie Secure.
+
+use std.cli.cli_util.{get_cli_args}
+use std.io_runtime.{env_get, exit, file_exists}
+use std.nogc_sync_mut.io.tcp.{TcpStream}
+use std.nogc_sync_mut.io.sysinfo_ops.{process_rss_kb}
+use std.nogc_sync_mut.time_prim.{thread_sleep}
+use std.nogc_async_mut.http_server.server.{HttpServer}
+use std.nogc_async_mut.http_server.types.{LocationConfig, HttpRequestData, HttpResponseData, default_server_config, default_location_config, default_response_data}
+use std.nogc_async_mut.http_server.handler.{HandlerRegistry}
+use server.store.{ErpStore, ErpCtx, erp_open, erp_own, erp_query, erp_set_meta, erp_t, erp_col, erp_any}
+use server.auth.{erp_add_user, erp_set_password}
+use server.books.{erp_check_books}
+use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_daily_backup, erp_save_failures}
+
+val ERP_MAX_BODY: i64 = 65536
+
+# The worker thread owns the application; requests are handled one at a time,
+# so the database has a single writer and needs no locks.
+var _erp_app: [ErpApp] = []
+
+fn erp_reason(status: i64) -> text:
+    match status:
+        200: "OK"
+        303: "See Other"
+        400: "Bad Request"
+        401: "Unauthorized"
+        403: "Forbidden"
+        404: "Not Found"
+        405: "Method Not Allowed"
+        422: "Unprocessable Content"
+        429: "Too Many Requests"
+        _: "Service Unavailable"
+
+fn erp_serve_request(req: HttpRequestData, loc: LocationConfig) -> HttpResponseData:
+    val app = _erp_app[0]
+    val note = erp_daily_backup(app)
+    if note != "": print "[erp] {note}"
+    var cookie = ""
+    var client = req.peer_addr
+    for h in req.headers:
+        if h.0.to_lower() == "cookie": cookie = h.1
+        # Only the entry our own proxy appended can be trusted: the last one.
+        if app.secure_cookie and h.0.to_lower() == "x-forwarded-for":
+            val hops = h.1.split(",")
+            client = hops[hops.len() - 1].trim()
+    val reply = erp_handle(app, ErpRequest(method: req.method, path: req.path, query: req.query, cookie: cookie, body: req.body, client: client))
+    var out = default_response_data(reply.status, erp_reason(reply.status), reply.body)
+    var headers = reply.headers
+    headers.push(("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"))
+    headers.push(("X-Content-Type-Options", "nosniff"))
+    headers.push(("X-Frame-Options", "DENY"))
+    headers.push(("Referrer-Policy", "same-origin"))
+    out.headers = headers
+    out
+
+fn erp_opt(args: [text], name: text, fallback: text) -> text:
+    var i = 0
+    while i + 1 < args.len():
+        if args[i] == name: return args[i + 1]
+        i = i + 1
+    fallback
+
+fn erp_fail(message: text):
+    print "erp-server: {message}"
+    exit(1)
+
+fn erp_cmd_init(store: ErpStore, args: [text]) -> Result<text, text>:
+    if erp_any(store, "SELECT id FROM users", [])?: return Err("this database is already set up")
+    val ctx = ErpCtx(user_id: 0, role: "admin", key: "")
+    val _ = erp_set_meta(store, "company", erp_opt(args, "--company", "My Company"))?
+    val _ = erp_set_meta(store, "currency", erp_opt(args, "--currency", "USD"))?
+    val _ = erp_add_user(store, ctx, "admin", "admin", env_get("ERP_PASSWORD") ?? "")?
+    Ok("created; sign in as 'admin'")
+
+fn erp_cmd_passwd(store: ErpStore, args: [text]) -> Result<text, text>:
+    val rows = erp_query(store, "SELECT id FROM users WHERE name = ?", [erp_t(erp_opt(args, "--user", "admin"))])?
+    if rows.len() == 0: return Err("no such user")
+    val _ = erp_set_password(store, ErpCtx(user_id: 0, role: "admin", key: ""), erp_col(rows[0], "id"), env_get("ERP_PASSWORD") ?? "")?
+    Ok("password changed; the user's sessions were signed out")
+
+fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text>:
+    val listen = erp_opt(args, "--listen", "127.0.0.1:8080")
+    val https = args.contains("--behind-https")
+    if not https and not listen.starts_with("127.0.0.1:"):
+        return Err("refusing to serve plain HTTP on {listen}; put a TLS proxy in front and pass --behind-https")
+    val limit_mb = erp_opt(args, "--restart-at", "1024").to_int() ?? 0
+    if limit_mb < 256: return Err("--restart-at is in MB and must be at least 256")
+    val problem = erp_check_books(store)
+    if problem != "": return Err("books check failed: {problem}")
+    _erp_app.push(erp_app_new(store, https, erp_opt(args, "--backups", path + ".backups")))
+    # The listener shares ports between processes, so a second server on the
+    # same address would silently take half of the first one's visitors.
+    if TcpStream.connect(listen).is_ok(): return Err("something is already listening on {listen}")
+    var location = default_location_config()
+    location.handler_type = "erp"
+    var config = default_server_config()
+    config.listen_addr = listen
+    config.worker_count = 1
+    config.max_connections = 256
+    config.client_max_body_size = ERP_MAX_BODY
+    config.read_timeout_ms = 10000
+    config.write_timeout_ms = 10000
+    config.idle_timeout_ms = 30000
+    config.drain_timeout_ms = 2000      # idle connections must not delay a restart
+    config.locations = [location]
+    var registry = HandlerRegistry.new()
+    registry.register("erp", erp_serve_request)
+    var server = HttpServer.new(config)
+    server.set_handler_registry(registry)
+    match server.start():
+        Ok(_):
+            # Native code never frees memory. Reading pages in a transient scope
+            # was tried: keeping the open books alive took longer than the page
+            # and grew with them, so restarting is the cheaper way.
+            # Large books may need more than the limit just to be open; without
+            # headroom above that the server would restart forever.
+            val opened_kb = process_rss_kb()
+            var limit_kb = limit_mb * 1024
+            if limit_kb < opened_kb * 2:
+                limit_kb = opened_kb * 2
+                print "[erp] these books need {opened_kb / 1024} MB; using a memory limit of {limit_kb / 1024} MB"
+            while process_rss_kb() < limit_kb: thread_sleep(500)
+            # Finish the request in progress, then let the service manager
+            # start afresh. Sessions, form keys and sign-in limits survive.
+            server.stop()
+            val _ = erp_save_failures(_erp_app[0])
+            Err("memory limit of {limit_kb / 1024} MB reached; restart me")
+        Err(e): Err("cannot start on {listen}: {e}")
+
+fn main():
+    val args = get_cli_args()
+    val path = erp_opt(args, "--db", "")
+    val command = if args.len() > 0: args[0] else: ""
+    if path == "" or not ["init", "serve", "check", "passwd"].contains(command):
+        erp_fail("usage: erp-server init|serve|check|passwd --db FILE [options]")
+        return
+    # A mistyped path must not become an empty company that "ties out".
+    if command != "init" and not file_exists(path):
+        erp_fail("no database at {path}")
+        return
+    val owner = erp_own(path)
+    if owner.is_err():
+        erp_fail(owner.unwrap_err())
+        return
+    val store = match erp_open(path):
+        Ok(opened): opened
+        Err(e):
+            erp_fail(e)
+            return
+    val outcome = match command:
+        "init": erp_cmd_init(store, args)
+        "passwd": erp_cmd_passwd(store, args)
+        "serve": erp_cmd_serve(store, args, path)
+        _:
+            val problem = erp_check_books(store)
+            if problem == "": Ok("books tie out") else: Err(problem)
+    val _ = store.db.close()
+    match outcome:
+        Ok(message): print "erp-server: {message}"
+        Err(e): erp_fail(e)

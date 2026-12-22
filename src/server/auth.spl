@@ -1,0 +1,150 @@
+# ERP Server — users, passwords, sessions, roles
+
+use std.nogc_sync_mut.sffi.sha2.{pbkdf2_hmac_sha512_digest}
+use std.common.crypto.types.{crypto_text_to_bytes, bytes_to_hex}
+use std.common.crypto.constant_time.{constant_time_compare}
+use std.common.crypto.sha256.{sha256_text}
+use std.nogc_sync_mut.io.crypto_sffi.{random_hex}
+use std.io_runtime.{time_now_unix_micros}
+use server.store.{ErpStore, ErpCtx, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_exec, erp_insert, erp_one, erp_meta, erp_begin, erp_finish, erp_audit, erp_any}
+
+# OWASP's figure for PBKDF2-HMAC-SHA512. The meta row kdf_rounds overrides it for new
+# hashes; each stored hash carries its own count, so raising it is safe.
+val ERP_KDF_ROUNDS: i64 = 210000
+val ERP_SESSION_MICROS: i64 = 43200000000    # 12 hours
+val ERP_MIN_PASSWORD: i64 = 10
+
+struct ErpSession:
+    val user_id: i64
+    val name: text
+    val role: text
+    val csrf: text
+
+pub fn erp_roles() -> [text]:
+    ["admin", "accountant", "sales", "warehouse", "viewer"]
+
+# Closed list, fail closed: an unknown role or action is denied.
+pub fn erp_allowed(role: text, action: text) -> bool:
+    if role == "admin": return true
+    if not erp_roles().contains(role): return false
+    if action == "read": return true
+    if role == "viewer": return action == "books.read"
+    match role:
+        "accountant": ["party.add", "item.add", "quote.post", "quote.invoice", "sale.post", "purchase.post", "payment.post", "payment.void", "doc.void", "journal.post", "account.add", "period.close", "stock.count", "audit.read", "books.read", "bill.pay", "credit.post", "item.edit", "party.edit"].contains(action)
+        "sales": ["party.add", "quote.post", "quote.invoice", "sale.post", "payment.post", "party.edit"].contains(action)
+        "warehouse": ["party.add", "item.add", "purchase.post", "stock.count", "item.edit"].contains(action)
+        _: false
+
+# --- passwords --------------------------------------------------------------
+
+fn erp_random(bytes: i64) -> Result<text, text>:
+    match random_hex(bytes):
+        Some(hex): Ok(hex)
+        nil: Err("the system random source is unavailable")
+
+# "" when the runtime cannot derive a key; callers must treat that as failure.
+fn erp_kdf(password: text, salt: text, rounds: i64) -> text:
+    bytes_to_hex(pbkdf2_hmac_sha512_digest(crypto_text_to_bytes(password), crypto_text_to_bytes(salt), rounds, 32))
+
+fn erp_rounds(store: ErpStore) -> i64:
+    val stored = erp_meta(store, "kdf_rounds").to_int() ?? 0
+    if stored > 0: stored else: ERP_KDF_ROUNDS
+
+fn erp_hash_password(store: ErpStore, password: text) -> Result<text, text>:
+    val salt = erp_random(16)?
+    val rounds = erp_rounds(store)
+    val derived = erp_kdf(password, salt, rounds)
+    if derived.len() != 64: return Err("password hashing is unavailable")
+    Ok("pbkdf2-sha512:{rounds}:{salt}:" + derived)
+
+pub fn erp_password_ok(password: text, stored: text) -> bool:
+    val parts = stored.split(":")
+    if parts.len() != 4 or parts[0] != "pbkdf2-sha512" or parts[3].len() != 64: return false
+    val rounds = parts[1].to_int() ?? 0
+    if rounds <= 0: return false
+    constant_time_compare(erp_kdf(password, parts[2], rounds), parts[3])
+
+# --- users ------------------------------------------------------------------
+
+pub fn erp_add_user(store: ErpStore, ctx: ErpCtx, name: text, role: text, password: text) -> Result<i64, text>:
+    val hashed = erp_checked_hash(store, password)?
+    val seen = erp_begin(store, ctx, "user.add")?
+    if seen > 0: return Ok(seen)
+    erp_finish(store, ctx, "user.add", "{name} role={role}", erp_do_user(store, name.trim(), role, hashed))
+
+fn erp_checked_hash(store: ErpStore, password: text) -> Result<text, text>:
+    if password.len() < ERP_MIN_PASSWORD: return Err("password must have at least {ERP_MIN_PASSWORD} characters")
+    if password.len() > 200: return Err("password is too long")
+    erp_hash_password(store, password)
+
+fn erp_do_user(store: ErpStore, name: text, role: text, hashed: text) -> Result<i64, text>:
+    if name == "": return Err("user name is required")
+    if not erp_roles().contains(role): return Err("unknown role '{role}'")
+    if erp_any(store, "SELECT id FROM users WHERE name = ?", [erp_t(name)])?: return Err("user '{name}' already exists")
+    erp_insert(store, "INSERT INTO users (name, role, pw, active) VALUES (?, ?, ?, 1)", [erp_t(name), erp_t(role), erp_t(hashed)])
+
+pub fn erp_set_password(store: ErpStore, ctx: ErpCtx, user_id: i64, password: text) -> Result<i64, text>:
+    val hashed = erp_checked_hash(store, password)?
+    val seen = erp_begin(store, ctx, "user.password")?
+    if seen > 0: return Ok(seen)
+    erp_finish(store, ctx, "user.password", "", erp_do_password(store, user_id, hashed))
+
+fn erp_do_password(store: ErpStore, user_id: i64, hashed: text) -> Result<i64, text>:
+    val _ = erp_one(store, "SELECT id FROM users WHERE id = ?", [erp_i(user_id)], "user {user_id}")?
+    val _ = erp_exec(store, "UPDATE users SET pw = ? WHERE id = ?", [erp_t(hashed), erp_i(user_id)])?
+    val _ = erp_exec(store, "DELETE FROM sessions WHERE user_id = ?", [erp_i(user_id)])?
+    Ok(user_id)
+
+pub fn erp_set_active(store: ErpStore, ctx: ErpCtx, user_id: i64, active: bool) -> Result<i64, text>:
+    val seen = erp_begin(store, ctx, "user.active")?
+    if seen > 0: return Ok(seen)
+    erp_finish(store, ctx, "user.active", "active={active}", erp_do_active(store, ctx, user_id, active))
+
+fn erp_do_active(store: ErpStore, ctx: ErpCtx, user_id: i64, active: bool) -> Result<i64, text>:
+    if user_id == ctx.user_id: return Err("you cannot deactivate yourself")
+    val _ = erp_one(store, "SELECT id FROM users WHERE id = ?", [erp_i(user_id)], "user {user_id}")?
+    val _ = erp_exec(store, "UPDATE users SET active = ? WHERE id = ?", [erp_i(if active: 1 else: 0), erp_i(user_id)])?
+    val _ = erp_exec(store, "DELETE FROM sessions WHERE user_id = ?", [erp_i(user_id)])?
+    Ok(user_id)
+
+# --- sessions ---------------------------------------------------------------
+
+# Returns the session token. Only its hash is stored, so a copied database
+# or backup does not contain usable sessions. The error text never says
+# whether the user exists.
+pub fn erp_login(store: ErpStore, name: text, password: text) -> Result<text, text>:
+    val bad = "wrong user name or password"
+    val now = time_now_unix_micros()
+    val rows = erp_query(store, "SELECT id, pw, active FROM users WHERE name = ?", [erp_t(name.trim())])?
+    if password.len() > 200: return Err(bad)
+    if rows.len() == 0:
+        val _ = erp_kdf(password, "no-such-user", erp_rounds(store))   # same cost as a real check
+        return Err(bad)
+    val user = rows[0]
+    val id = erp_col(user, "id")
+    # Same work and same answer whether inactive or wrong. There is no account
+    # lock: it would let any visitor keep a user out. app.spl limits failures
+    # per client address instead.
+    if not erp_password_ok(password, erp_txt(user, "pw")) or erp_col(user, "active") == 0: return Err(bad)
+    val token = erp_random(32)?
+    val csrf = erp_random(16)?
+    val _ = erp_exec(store, "DELETE FROM sessions WHERE expires < ?", [erp_i(now)])?
+    val _ = erp_exec(store, "INSERT INTO sessions (token_hash, user_id, csrf, expires) VALUES (?, ?, ?, ?)",
+        [erp_t(sha256_text(token)), erp_i(id), erp_t(csrf), erp_i(now + ERP_SESSION_MICROS)])?
+    val _ = erp_audit(store, id, "user.login", id, "")?
+    Ok(token)
+
+pub fn erp_session(store: ErpStore, token: text) -> ErpSession?:
+    if token == "": return None
+    val found = match erp_query(store, "SELECT user_id, csrf, expires FROM sessions WHERE token_hash = ?", [erp_t(sha256_text(token))]):
+        Ok(rows): rows
+        Err(_): return None
+    if found.len() == 0 or erp_col(found[0], "expires") < time_now_unix_micros(): return None
+    val users = match erp_query(store, "SELECT id, name, role, active FROM users WHERE id = ?", [erp_i(erp_col(found[0], "user_id"))]):
+        Ok(rows): rows
+        Err(_): return None
+    if users.len() == 0 or erp_col(users[0], "active") == 0: return None
+    Some(ErpSession(user_id: erp_col(users[0], "id"), name: erp_txt(users[0], "name"), role: erp_txt(users[0], "role"), csrf: erp_txt(found[0], "csrf")))
+
+pub fn erp_logout(store: ErpStore, token: text):
+    val _ = erp_exec(store, "DELETE FROM sessions WHERE token_hash = ?", [erp_t(sha256_text(token))])

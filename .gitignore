@@ -4,3 +4,5 @@ build/
 *.o
 *.log
 .DS_Store
+.build/
+src/lib
