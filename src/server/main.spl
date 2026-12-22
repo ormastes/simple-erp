@@ -2,7 +2,7 @@
 #
 #   erp-server init    --db FILE [--company NAME] [--currency CODE]
 #   erp-server serve   --db FILE [--listen 127.0.0.1:8080] [--behind-https] [--backups DIR]
-#                      [--memory-limit MB]
+#                      [--restart-at MB]
 #   erp-server check   --db FILE
 #   erp-server passwd  --db FILE --user NAME
 #
@@ -51,7 +51,7 @@ fn erp_reason(status: i64) -> text:
 # reply, so its scratch memory is released here; that is most of the garbage.
 # Everything reachable from the reply and the application is kept. Writes and
 # the health check run without a scope: they change the database, and what they
-# leave is bounded by --memory-limit. ERP_REQUEST_SCOPE=0 turns scopes off.
+# leave is bounded by --restart-at. ERP_REQUEST_SCOPE=0 turns scopes off.
 fn erp_serve_request(req: HttpRequestData, loc: LocationConfig) -> HttpResponseData:
     val app = _erp_app[0]
     val note = erp_daily_backup(app)
@@ -114,8 +114,8 @@ fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text
     val https = args.contains("--behind-https")
     if not https and not listen.starts_with("127.0.0.1:"):
         return Err("refusing to serve plain HTTP on {listen}; put a TLS proxy in front and pass --behind-https")
-    val limit_mb = erp_opt(args, "--memory-limit", "1024").to_int() ?? 0
-    if limit_mb < 256: return Err("--memory-limit is in MB and must be at least 256")
+    val limit_mb = erp_opt(args, "--restart-at", "1024").to_int() ?? 0
+    if limit_mb < 256: return Err("--restart-at is in MB and must be at least 256")
     val problem = erp_check_books(store)
     if problem != "": return Err("books check failed: {problem}")
     _erp_app.push(erp_app_new(store, https, erp_opt(args, "--backups", path + ".backups")))
@@ -133,6 +133,7 @@ fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text
     config.read_timeout_ms = 10000
     config.write_timeout_ms = 10000
     config.idle_timeout_ms = 30000
+    config.drain_timeout_ms = 2000      # idle connections must not delay a restart
     config.locations = [location]
     var registry = HandlerRegistry.new()
     registry.register("erp", erp_serve_request)
@@ -140,12 +141,19 @@ fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text
     server.set_handler_registry(registry)
     match server.start():
         Ok(_):
-            while process_rss_kb() < limit_mb * 1024: thread_sleep(500)
+            # Large books may need more than the limit just to be open; without
+            # headroom above that the server would restart forever.
+            val opened_kb = process_rss_kb()
+            var limit_kb = limit_mb * 1024
+            if limit_kb < opened_kb * 2:
+                limit_kb = opened_kb * 2
+                print "[erp] these books need {opened_kb / 1024} MB; using a memory limit of {limit_kb / 1024} MB"
+            while process_rss_kb() < limit_kb: thread_sleep(500)
             # Finish the request in progress, then let the service manager
             # start afresh. Sessions, form keys and sign-in limits survive.
             server.stop()
             val _ = erp_save_failures(_erp_app[0])
-            Err("memory limit of {limit_mb} MB reached; restart me")
+            Err("memory limit of {limit_kb / 1024} MB reached; restart me")
         Err(e): Err("cannot start on {listen}: {e}")
 
 fn main():

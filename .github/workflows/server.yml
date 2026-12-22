@@ -64,4 +64,8 @@ jobs:
           sleep 3
           curl -fsS http://127.0.0.1:8099/healthz
           curl -fsS http://127.0.0.1:8099/login | grep -q '<form'
+          curl -fsS -c jar -o /dev/null -d 'name=admin&password=ci-only-password' http://127.0.0.1:8099/login
+          for page in / /sales /reports /journal /settings; do
+            curl -fsS -b jar "http://127.0.0.1:8099$page" | grep -q 'name="csrf"\|<table'
+          done
           kill %1
