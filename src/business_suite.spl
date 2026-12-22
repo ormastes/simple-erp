@@ -202,7 +202,7 @@ fn main():
     print "lane=sale status=ok accepted={accepted_count(sale_results)} denied={denied_count(sale_results)}"
     print "lane=market status=ok accepted={accepted_count(market_results)} denied={denied_count(market_results)}"
     print "lane=restaurant status=ok accepted={accepted_count(restaurant_results)} denied={denied_count(restaurant_results)}"
-    print "routes={routes.length()}"
+    print "routes={routes.len()}"
     print "ledger_events={event_count(log)}"
     print "ledger_balanced=true cash={cash.minor}"
     print "approval=enforced threshold=500000 denied=needs-approval"
