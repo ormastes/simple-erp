@@ -44,7 +44,7 @@ pub fn entry_sum(entry: JournalEntry) -> Money:
 
 # THE invariant: Σ debits == Σ credits  ⇔  signed sum is zero.
 pub fn balances(entry: JournalEntry) -> bool:
-    if entry.lines.length() == 0:
+    if entry.lines.len() == 0:
         return true
     return is_zero(entry_sum(entry))
 

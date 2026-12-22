@@ -27,7 +27,7 @@ struct TableOrder:
 # Domain validity: identity present, seated at a real table, at least one item,
 # non-negative total.
 pub fn validate_table_order(order: TableOrder) -> bool:
-    return (order.id > 0 and order.table_no > 0 and order.item_ids.length() > 0 and order.total >= 0)
+    return (order.id > 0 and order.table_no > 0 and order.item_ids.len() > 0 and order.total >= 0)
 
 # Sum the price of every available menu item referenced by the order.
 pub fn order_total(items: [MenuItem], item_ids: [i64]) -> i64:
