@@ -23,19 +23,22 @@ sign-in limits use it.
 Run the server under a service manager that restarts it. `/etc/systemd/system/erp.service`:
 
 ```ini
+[Unit]
+StartLimitIntervalSec=0
+
 [Service]
 User=erp
 UMask=0077
 ExecStart=/opt/erp/erp-server serve --db /var/lib/erp/company.db --behind-https
 Restart=always
-RestartSec=0
+RestartSec=2
 TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-A proxy that hides the short restarts, here Caddy (`/etc/caddy/Caddyfile`):
+A proxy that waits while the server restarts, here Caddy (`/etc/caddy/Caddyfile`):
 
 ```
 erp.example.com {
@@ -49,6 +52,8 @@ erp.example.com {
 give memory back, so at 1024 MB (`--restart-at MB`) the server finishes the
 current request, exits and is started again. Sign-ins, forms and sign-in
 limits survive, and a commit is on disk before the user sees it succeed.
+A form sent in the last moment before a restart may show a proxy error; go
+back and send it again, it is recorded once.
 `/healthz` answers 503 when the database refuses writes; restart the server
 then.
 
@@ -116,10 +121,21 @@ A forgotten password: stop the server, then
 - A sale may be dated before the purchase that supplied it.
 - Tax is a rate per line and a ledger account (210 collected, 130 paid). Check
   the invoice layout and reports against your local rules.
-- Requests are handled one at a time. With 10,000 invoices a posting takes
-  about 5 ms and the slowest page 1.5 s, but a backup takes about 12 s, during
-  which others wait, and a start takes about 15 s (measured with the
-  development compiler on an ARM server).
+- Requests are handled one at a time; while one runs, everyone else waits.
+  Measured with the native server on a busy 14-core ARM machine:
+
+  | Books | Post | Home | Reports | Account ledger |
+  |---|---|---|---|---|
+  | 2,000 invoices, 2,000 payments | 3 ms | 70 ms | 101 ms | 158 ms |
+  | 10,000 invoices, 10,000 payments | 11 ms | 343 ms | 549 ms | 1.0 s |
+
+  Larger books were not tested. With 10,000 invoices the daily backup takes
+  7 s and an automatic restart 7 to 9 s.
+- Memory: 10,000 invoices need about 800 MB just to be open. If the books need
+  more than half of `--restart-at`, the server uses twice what they need
+  instead. A backup briefly adds about 1 GB. Plan 4 GB of RAM, and with large
+  books raise `--restart-at` (2048 or more) for fewer restarts: at this size
+  a Home view leaves about 11 MB behind, Reports 55 MB, a large ledger 100 MB.
 - The audit trail detects edits; it does not stop someone who can write to the
   database file from rebuilding the whole chain. Protect the file and keep
   backups elsewhere.

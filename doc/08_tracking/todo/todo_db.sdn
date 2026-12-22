@@ -1,1 +1,6 @@
 todos |id, keyword, area, priority, description, file, line, issue, blocked, status, valid|
+    memory_restart, TODO, server, P2, "Native code never frees memory, so the server restarts at --restart-at and users wait meanwhile. Free the memory of a request once the runtime can do it cheaply (ormastes/simple doc/08_tracking/bug/native_http_server_never_frees_memory_2026-12-23.md)", src/server/main.spl, 1, "", true, open, true
+    full_scans, TODO, server, P2, "Home, reports, settings and account ledgers read whole tables on every view; keep running balances per account and month", src/server/books.spl, 1, "", false, open, true
+    one_request_at_a_time, TODO, server, P2, "A backup or a slow page makes every other user wait", src/server/main.spl, 1, "", false, open, true
+    bank_reconciliation, TODO, books, P3, "No bank import or reconciliation", src/server/books.spl, 1, "", false, open, true
+    bill_expense_account, TODO, books, P3, "Service bills always post to 510 Operating Expense; let the user choose the account per line", src/server/books.spl, 1, "", false, open, true
