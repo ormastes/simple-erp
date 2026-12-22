@@ -33,7 +33,7 @@ jobs:
         with:
           repository: ormastes/simple
           # Move this together with the compiler tag below. Older libraries cannot reopen the books.
-          ref: e70a63ab27cf47d1a1c6b3853222bafb39082584
+          ref: e2552bef568c9fb92644e5f810e2599463724178
           path: _simple
           fetch-depth: 1
           sparse-checkout: src
