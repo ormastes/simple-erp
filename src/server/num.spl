@@ -1,0 +1,99 @@
+# ERP Server — exact numbers
+#
+# Money is integer minor units (cents); quantities are integer thousandths.
+# No floating point anywhere. Input limits keep every product inside i64.
+
+val ERP_MAX_MONEY: i64 = 100000000000    # 1,000,000,000.00
+val ERP_MAX_QTY: i64 = 1000000000        # 1,000,000.000
+
+# "12.34" with `places` decimals -> scaled integer. Rejects anything that is
+# not a plain decimal number, including too many decimals: silently dropping a
+# digit would change an amount.
+pub fn erp_parse_decimal(raw: text, places: i64, limit: i64) -> Result<i64, text>:
+    val s = raw.trim()
+    if s == "":
+        return Err("a number is required")
+    var i = 0
+    var negative = false
+    if s.char_at(0) == "-":
+        negative = true
+        i = 1
+    var n = 0
+    var digits = 0
+    var decimals = -1
+    while i < s.len():
+        val code = s.char_code_at(i)
+        if code == 46 and decimals < 0:
+            decimals = 0
+        elif code >= 48 and code <= 57:
+            if decimals >= 0:
+                decimals = decimals + 1
+                if decimals > places:
+                    return Err("'{s}' has more than {places} decimals")
+            n = n * 10 + (code - 48)
+            digits = digits + 1
+            if n > limit:
+                return Err("'{s}' is too large")
+        else:
+            return Err("'{s}' is not a number")
+        i = i + 1
+    if digits == 0:
+        return Err("'{s}' is not a number")
+    if decimals < 0:
+        decimals = 0
+    while decimals < places:
+        n = n * 10
+        decimals = decimals + 1
+    if n > limit:
+        return Err("'{s}' is too large")
+    Ok(if negative: 0 - n else: n)
+
+pub fn erp_money(minor: i64) -> text:
+    erp_fixed(minor, 100, 2)
+
+pub fn erp_qty(milli: i64) -> text:
+    # 1.500 -> 1.5, 3.000 -> 3
+    var s = erp_fixed(milli, 1000, 3)
+    while s.ends_with("0"):
+        s = s.slice(0, s.len() - 1)
+    if s.ends_with("."):
+        s = s.slice(0, s.len() - 1)
+    s
+
+fn erp_fixed(n: i64, scale: i64, places: i64) -> text:
+    val magnitude = if n < 0: 0 - n else: n
+    var frac = "{magnitude % scale}"
+    while frac.len() < places:
+        frac = "0" + frac
+    val sign = if n < 0: "-" else: ""
+    "{sign}{magnitude / scale}.{frac}"
+
+# round-half-up(a * b / c) for a, b >= 0 and c > 0, without overflowing on
+# the full product.
+pub fn erp_mul_div(a: i64, b: i64, c: i64) -> i64:
+    (a / c) * b + ((a % c) * b + c / 2) / c
+
+fn erp_leap(year: i64) -> bool:
+    (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+
+# Strict ISO "YYYY-MM-DD". Days compare correctly as text only in this form.
+pub fn erp_day_ok(day: text) -> bool:
+    if day.len() != 10:
+        return false
+    var i = 0
+    while i < 10:
+        val code = day.char_code_at(i)
+        if i == 4 or i == 7:
+            if code != 45: return false
+        elif code < 48 or code > 57:
+            return false
+        i = i + 1
+    val year = day.slice(0, 4).to_int() ?? 0
+    val month = day.slice(5, 7).to_int() ?? 0
+    val date = day.slice(8, 10).to_int() ?? 0
+    if year < 1970 or month < 1 or month > 12 or date < 1:
+        return false
+    var limit = 31
+    if month == 4 or month == 6 or month == 9 or month == 11: limit = 30
+    if month == 2: limit = if erp_leap(year): 29 else: 28
+    date <= limit
