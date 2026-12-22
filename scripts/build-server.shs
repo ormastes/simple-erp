@@ -1,0 +1,45 @@
+#!/bin/sh
+# Build the native ERP server: scripts/build-server.shs [OUTPUT]
+#
+#   SIMPLE_HOME  checkout of ormastes/simple that supplies the standard library (required)
+#   SIMPLE_BIN   compiler (default: $SIMPLE_HOME/bin/simple)
+#
+# The compiler only admits sources that physically live inside the project, so
+# this stages the product together with a copy of the standard library, in a
+# throwaway git repository because the compiler reads its inventory from git.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+: "${SIMPLE_HOME:?set SIMPLE_HOME to a checkout of ormastes/simple}"
+bin=${SIMPLE_BIN:-$SIMPLE_HOME/bin/simple}
+out=${1:-$root/build/erp-server}
+stage=$root/build/stage
+case $out in /*) ;; *) out=$PWD/$out ;; esac
+[ -d "$SIMPLE_HOME/src/lib" ] || { echo "build-server: no src/lib in $SIMPLE_HOME" >&2; exit 1; }
+[ -x "$bin" ] || { echo "build-server: no compiler at $bin" >&2; exit 1; }
+
+# Keep the stage between runs: its build cache makes the next build short.
+mkdir -p "$stage/src" "$(dirname -- "$out")"
+for dir in "$root"/src/*; do
+    name=${dir##*/}
+    [ "$name" = lib ] && continue
+    rm -rf "$stage/src/$name"
+    cp -Rp "$dir" "$stage/src/$name"
+done
+# std imports a few modules from os/, app/ and compiler/ (TLS, process I/O).
+rm -rf "$stage/src/app"
+mkdir "$stage/src/app"
+for name in lib os app/io compiler; do
+    rm -rf "$stage/src/$name"
+    cp -Rp "$SIMPLE_HOME/src/$name" "$stage/src/$name"
+done
+
+rm -f "$out"
+cd "$stage"
+[ -d .git ] || git init -q .
+printf 'build/\n.simple/\n' > .gitignore
+git add -A
+git diff --cached --quiet || git -c user.name=erp-build -c user.email=erp-build@localhost commit -qm stage
+rc=0
+"$bin" native-build src/server/main.spl --source src -o "$out" || rc=$?
+[ "$rc" -eq 0 ] && [ -x "$out" ] || { echo "build-server: FAIL (compiler exit $rc)" >&2; exit 1; }
+echo "build-server: OK $out"
