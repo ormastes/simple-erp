@@ -11,13 +11,13 @@
 #   account 120 == sum of item stock values
 
 use kernel.posting.{cash_account, ar_account, inventory_account, ap_account, tax_payable_account, revenue_account, cogs_account}
-use server.store.{ErpStore, ErpCtx, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_exec, erp_insert, erp_one, erp_sum, erp_meta, erp_set_meta, erp_begin, erp_finish, erp_audit_check, erp_today, erp_any}
+use server.store.{ErpStore, ErpCtx, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_exec, erp_insert, erp_one, erp_sum, erp_meta, erp_set_meta, erp_begin, erp_finish, erp_audit_check, erp_today, erp_day_in, erp_any}
 use server.num.{ERP_MAX_MONEY, ERP_MAX_QTY, erp_money, erp_qty, erp_mul_div, erp_day_ok}
 use std.database.sql.types.{DbRow}
 
 val ERP_BANK: i64 = 105
 val ERP_INPUT_TAX: i64 = 130
-val ERP_RETAINED: i64 = 310
+val ERP_OWNER_EQUITY: i64 = 300
 val ERP_STOCK_ADJUST: i64 = 530
 
 struct ErpPost:
@@ -42,6 +42,7 @@ struct ErpStockTake:
 fn erp_day_open(store: ErpStore, day: text) -> Result<i64, text>:
     if not erp_day_ok(day):
         return Err("date '{day}' is not a valid YYYY-MM-DD date")
+    if day > erp_day_in(store, 31): return Err("date {day} is more than a month ahead")
     val closed = erp_meta(store, "closed_through")
     if closed != "" and day <= closed:
         return Err("the books are closed through {closed}; use a later date")
@@ -112,7 +113,7 @@ pub fn erp_close_through(store: ErpStore, ctx: ErpCtx, day: text) -> Result<i64,
 fn erp_do_close(store: ErpStore, day: text) -> Result<i64, text>:
     if not erp_day_ok(day): return Err("date '{day}' is not a valid YYYY-MM-DD date")
     val closed = erp_meta(store, "closed_through")
-    if day > erp_today(): return Err("cannot close a future date")
+    if day > erp_today(store): return Err("cannot close a future date")
     if day <= closed: return Err("the books are already closed through {closed}")
     val problem = erp_check_books(store)
     if problem != "": return Err("cannot close: {problem}")
@@ -147,6 +148,33 @@ fn erp_do_item(store: ErpStore, sku: text, name: text, price: i64, tax_bps: i64,
     erp_insert(store, "INSERT INTO items (sku, name, price, tax_bps, stocked, qty, value, reorder) VALUES (?, ?, ?, ?, ?, 0, 0, ?)",
         [erp_t(sku.trim()), erp_t(name.trim()), erp_i(price), erp_i(tax_bps), erp_i(if stocked: 1 else: 0), erp_i(reorder)])
 
+# Documents keep the prices and names they were made with; edits only affect
+# new ones. SKU and stock type cannot change: history depends on them.
+pub fn erp_edit_item(store: ErpStore, ctx: ErpCtx, id: i64, name: text, price: i64, tax_bps: i64, reorder: i64) -> Result<i64, text>:
+    val seen = erp_begin(store, ctx, "item.edit")?
+    if seen > 0: return Ok(seen)
+    erp_finish(store, ctx, "item.edit", "{name} price={erp_money(price)} tax={erp_money(tax_bps)}", erp_do_edit_item(store, id, name, price, tax_bps, reorder))
+
+fn erp_do_edit_item(store: ErpStore, id: i64, name: text, price: i64, tax_bps: i64, reorder: i64) -> Result<i64, text>:
+    if name.trim() == "": return Err("name is required")
+    if price < 0 or reorder < 0: return Err("price and reorder level cannot be negative")
+    if tax_bps < 0 or tax_bps > 10000: return Err("tax rate must be between 0 and 100%")
+    val changed = erp_exec(store, "UPDATE items SET name = ?, price = ?, tax_bps = ?, reorder = ? WHERE id = ?", [erp_t(name.trim()), erp_i(price), erp_i(tax_bps), erp_i(reorder), erp_i(id)])?
+    if changed == 0: return Err("item {id} not found")
+    Ok(id)
+
+pub fn erp_edit_party(store: ErpStore, ctx: ErpCtx, id: i64, name: text, email: text, tax_id: text, address: text) -> Result<i64, text>:
+    val seen = erp_begin(store, ctx, "party.edit")?
+    if seen > 0: return Ok(seen)
+    erp_finish(store, ctx, "party.edit", name, erp_do_edit_party(store, id, name, email, tax_id, address))
+
+fn erp_do_edit_party(store: ErpStore, id: i64, name: text, email: text, tax_id: text, address: text) -> Result<i64, text>:
+    if name.trim() == "": return Err("name is required")
+    val row = erp_one(store, "SELECT kind FROM parties WHERE id = ?", [erp_i(id)], "contact {id}")?
+    if erp_any(store, "SELECT id FROM parties WHERE name = ? AND kind = ? AND id <> ?", [erp_t(name.trim()), erp_t(erp_txt(row, "kind")), erp_i(id)])?: return Err("'{name.trim()}' already exists")
+    val _ = erp_exec(store, "UPDATE parties SET name = ?, email = ?, tax_id = ?, address = ? WHERE id = ?", [erp_t(name.trim()), erp_t(email.trim()), erp_t(tax_id.trim()), erp_t(address.trim()), erp_i(id)])?
+    Ok(id)
+
 # --- stock ------------------------------------------------------------------
 
 # Moves stock and returns the value moved. qty > 0 receives at `value`;
@@ -168,7 +196,9 @@ fn erp_move(store: ErpStore, item_id: i64, day: text, qty: i64, value: i64, sour
         [erp_i(item_id), erp_t(day), erp_i(qty), erp_i(moved), erp_t(source), erp_i(ref_id)])?
     Ok(moved)
 
-# Stock count: set the counted quantity. `unit_cost` is needed only when
+# Stock count: set the counted quantity. The first movement of an item is
+# opening stock: the owner put it in, so it credits equity, not profit.
+# `unit_cost` is needed only when
 # there is no stock to take an average from (including opening stock).
 pub fn erp_count_stock(store: ErpStore, ctx: ErpCtx, item_id: i64, day: text, counted: i64, unit_cost: i64, reason: text) -> Result<i64, text>:
     val seen = erp_begin(store, ctx, "stock.count")?
@@ -183,13 +213,19 @@ fn erp_do_count(store: ErpStore, ctx: ErpCtx, item_id: i64, day: text, counted: 
     val on_hand = erp_col(item, "qty")
     val delta = counted - on_hand
     if delta == 0: return Err("counted quantity equals stock on hand; nothing to adjust")
+    val history = erp_query(store, "SELECT day FROM moves WHERE item_id = ? ORDER BY day DESC LIMIT 1", [erp_i(item_id)])?
+    # The count is compared with today's book quantity, so it must be the
+    # latest event; a count dated before a later sale would restore sold goods.
+    if history.len() > 0 and day < erp_txt(history[0], "day"):
+        return Err("stock of {erp_txt(item, "sku")} moved on {erp_txt(history[0], "day")}; date the count on or after that day")
+    val offset = if history.len() == 0: ERP_OWNER_EQUITY else: ERP_STOCK_ADJUST
     var value = 0
     if delta > 0:
         if on_hand == 0 and unit_cost == 0: return Err("unit cost is required when there is no stock on hand")
         value = if unit_cost > 0: erp_mul_div(unit_cost, delta, 1000) else: erp_mul_div(erp_col(item, "value"), delta, on_hand)
     val moved = erp_move(store, item_id, day, delta, value, "count", item_id)?
     erp_post(store, ctx, day, "Stock count {erp_txt(item, "sku")}: " + reason, "count", item_id,
-        [ErpPost(account: inventory_account(), amount: moved), ErpPost(account: ERP_STOCK_ADJUST, amount: 0 - moved)])
+        [ErpPost(account: inventory_account(), amount: moved), ErpPost(account: offset, amount: 0 - moved)])
 
 # --- documents: quote, sale, purchase ----------------------------------------
 
@@ -198,7 +234,7 @@ fn erp_next_number(store: ErpStore, kind: text) -> Result<text, text>:
     val key = "seq_{kind}"
     val next = (erp_meta(store, key).to_int() ?? 0) + 1
     val _ = erp_set_meta(store, key, "{next}")?
-    val prefix = if kind == "sale": "INV" elif kind == "purchase": "BILL" else: "QUO"
+    val prefix = if kind == "sale": "INV" elif kind == "purchase": "BILL" elif kind == "credit": "CN" else: "QUO"
     var digits = "{next}"
     while digits.len() < 6:
         digits = "0" + digits
@@ -276,7 +312,7 @@ fn erp_do_doc(store: ErpStore, ctx: ErpCtx, kind: text, party_id: i64, reference
     Ok(doc)
 
 fn erp_lines_of(store: ErpStore, doc: i64) -> Result<[DbRow], text>:
-    erp_query(store, "SELECT id, item_id, descr, qty, price, tax_bps, amount, tax, cost FROM doc_lines WHERE doc_id = ? ORDER BY id", [erp_i(doc)])
+    erp_query(store, "SELECT id, item_id, descr, qty, price, tax_bps, amount, tax, cost, credited FROM doc_lines WHERE doc_id = ? ORDER BY id", [erp_i(doc)])
 
 # Turns an open quote into an invoice at the quoted prices.
 pub fn erp_invoice_quote(store: ErpStore, ctx: ErpCtx, quote: i64, day: text, due: text) -> Result<i64, text>:
@@ -310,6 +346,7 @@ fn erp_do_void(store: ErpStore, ctx: ErpCtx, doc: i64, day: text, reason: text) 
     val status = erp_txt(row, "status")
     if status == "void" or status == "invoiced": return Err("{number} is already {status}")
     if erp_col(row, "paid") != 0: return Err("{number} has payments; void them first")
+    if erp_any(store, "SELECT id FROM payments WHERE doc_id = ? AND account = 0", [erp_i(doc)])?: return Err("{number} has credit notes; credit the rest instead")
     if status != "quote":
         val _ = erp_day_open(store, day)?
         if day < erp_txt(row, "day"): return Err("void date cannot be before the document date")
@@ -360,14 +397,87 @@ pub fn erp_void_payment(store: ErpStore, ctx: ErpCtx, payment: i64, day: text) -
     erp_finish(store, ctx, "payment.void", "payment={payment}", erp_do_void_payment(store, ctx, payment, day))
 
 fn erp_do_void_payment(store: ErpStore, ctx: ErpCtx, payment: i64, day: text) -> Result<i64, text>:
-    val row = erp_one(store, "SELECT doc_id, day, amount, entry_id, voided FROM payments WHERE id = ?", [erp_i(payment)], "payment {payment}")?
+    val row = erp_one(store, "SELECT doc_id, day, amount, account, entry_id, voided FROM payments WHERE id = ?", [erp_i(payment)], "payment {payment}")?
     if erp_col(row, "voided") == 1: return Err("payment {payment} is already void")
     if day < erp_txt(row, "day"): return Err("void date cannot be before the payment date")
+    if erp_col(row, "account") == 0 or erp_col(row, "amount") < 0: return Err("a credit note or refund cannot be voided; issue a new invoice")
     val doc = erp_col(row, "doc_id")
+    if erp_any(store, "SELECT id FROM payments WHERE doc_id = ? AND amount < 0", [erp_i(doc)])?: return Err("part of this payment was refunded; it cannot be voided")
     val _ = erp_post(store, ctx, day, "Void payment {payment}", "payment", doc, erp_reversal(store, erp_col(row, "entry_id"))?)?
     val paid = erp_col(erp_one(store, "SELECT paid FROM docs WHERE id = ?", [erp_i(doc)], "document {doc}")?, "paid")
     val _ = erp_exec(store, "UPDATE docs SET paid = ?, status = ? WHERE id = ?", [erp_i(paid - erp_col(row, "amount")), erp_t("open"), erp_i(doc)])?
     val _ = erp_exec(store, "UPDATE payments SET voided = 1 WHERE id = ?", [erp_i(payment)])?
+    Ok(doc)
+
+# --- credit notes ------------------------------------------------------------
+
+# Credits `qty` of one line of an invoice or bill, optionally moving the goods
+# back. What the document still owes is reduced first; anything beyond that
+# was already paid and goes back through `refund_account` (Cash or Bank).
+#
+# docs.paid means "settled": payments plus credits minus refunds. A credit is
+# a payments row with account 0, a refund one with a negative amount.
+pub fn erp_credit(store: ErpStore, ctx: ErpCtx, line: i64, qty: i64, goods: bool, day: text, refund_account: i64, reason: text) -> Result<i64, text>:
+    val seen = erp_begin(store, ctx, "credit.post")?
+    if seen > 0: return Ok(seen)
+    erp_finish(store, ctx, "credit.post", "line={line} qty={erp_qty(qty)} " + reason, erp_do_credit(store, ctx, line, qty, goods, day, refund_account, reason))
+
+fn erp_do_credit(store: ErpStore, ctx: ErpCtx, line: i64, qty: i64, goods: bool, day: text, refund_account: i64, reason: text) -> Result<i64, text>:
+    if reason.trim() == "": return Err("a reason is required")
+    val ln = erp_one(store, "SELECT doc_id, item_id, qty, amount, tax, cost, credited FROM doc_lines WHERE id = ?", [erp_i(line)], "document line {line}")?
+    val doc = erp_col(ln, "doc_id")
+    val row = erp_one(store, "SELECT kind, number, day, total, paid, status FROM docs WHERE id = ?", [erp_i(doc)], "document {doc}")?
+    val status = erp_txt(row, "status")
+    if status != "open" and status != "paid": return Err("{erp_txt(row, "number")} is {status}; it cannot be credited")
+    if day < erp_txt(row, "day"): return Err("credit date cannot be before the document date")
+    val before = erp_col(ln, "credited")
+    val after = before + qty
+    val whole = erp_col(ln, "qty")
+    if qty <= 0 or qty > whole - before: return Err("between 0 and {erp_qty(whole - before)} of this line can be credited")
+    # Difference of cumulative shares, so crediting a line in parts adds up to
+    # exactly the line.
+    val net = erp_mul_div(erp_col(ln, "amount"), after, whole) - erp_mul_div(erp_col(ln, "amount"), before, whole)
+    val tax = erp_mul_div(erp_col(ln, "tax"), after, whole) - erp_mul_div(erp_col(ln, "tax"), before, whole)
+    val total = net + tax
+    if total == 0: return Err("this credit is worth nothing")
+    val open = erp_col(row, "total") - erp_col(row, "paid")
+    val refund = if total > open: total - open else: 0
+    if refund > 0 and refund_account != cash_account() and refund_account != ERP_BANK: return Err("{erp_money(refund)} was already paid; choose the account it is refunded from")
+    val item_id = erp_col(ln, "item_id")
+    var stocked = false
+    if item_id > 0:
+        stocked = erp_col(erp_one(store, "SELECT stocked FROM items WHERE id = ?", [erp_i(item_id)], "item {item_id}")?, "stocked") == 1
+    if goods and not stocked: return Err("this line has no stocked goods to return")
+    val sale = erp_txt(row, "kind") == "sale"
+    val number = erp_next_number(store, "credit")?
+    var posts: [ErpPost] = []
+    if sale:
+        posts.push(ErpPost(account: revenue_account(), amount: net))
+        posts.push(ErpPost(account: tax_payable_account(), amount: tax))
+        posts.push(ErpPost(account: ar_account(), amount: refund - total))
+        posts.push(ErpPost(account: refund_account, amount: 0 - refund))
+        if goods:
+            val cost = erp_mul_div(erp_col(ln, "cost"), after, whole) - erp_mul_div(erp_col(ln, "cost"), before, whole)
+            val _ = erp_move(store, item_id, day, qty, cost, "credit", doc)?
+            posts.push(ErpPost(account: inventory_account(), amount: cost))
+            posts.push(ErpPost(account: cogs_account(), amount: 0 - cost))
+    else:
+        posts.push(ErpPost(account: ap_account(), amount: total - refund))
+        posts.push(ErpPost(account: refund_account, amount: refund))
+        posts.push(ErpPost(account: ERP_INPUT_TAX, amount: 0 - tax))
+        # Returned goods leave at average cost; the difference from the
+        # credited price is a stock adjustment. A pure price credit is an
+        # adjustment for goods and lower expense for services.
+        val moved = if goods: erp_move(store, item_id, day, 0 - qty, 0, "credit", doc)? else: 0
+        posts.push(ErpPost(account: inventory_account(), amount: moved))
+        posts.push(ErpPost(account: if stocked: ERP_STOCK_ADJUST else: 510, amount: 0 - net - moved))
+    val entry = erp_post(store, ctx, day, "Credit {number} on {erp_txt(row, "number")}: " + reason, "credit", doc, posts)?
+    val _ = erp_insert(store, "INSERT INTO payments (doc_id, day, amount, account, entry_id, voided) VALUES (?, ?, ?, 0, ?, 0)", [erp_i(doc), erp_t(day), erp_i(total), erp_i(entry)])?
+    if refund > 0:
+        val _ = erp_insert(store, "INSERT INTO payments (doc_id, day, amount, account, entry_id, voided) VALUES (?, ?, ?, ?, ?, 0)", [erp_i(doc), erp_t(day), erp_i(0 - refund), erp_i(refund_account), erp_i(entry)])?
+    val _ = erp_exec(store, "UPDATE doc_lines SET credited = ? WHERE id = ?", [erp_i(after), erp_i(line)])?
+    val settled = erp_col(row, "paid") + total - refund
+    val _ = erp_exec(store, "UPDATE docs SET paid = ?, status = ? WHERE id = ?", [erp_i(settled), erp_t(if settled == erp_col(row, "total"): "paid" else: "open"), erp_i(doc)])?
     Ok(doc)
 
 # --- reports ----------------------------------------------------------------

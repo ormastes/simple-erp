@@ -13,11 +13,12 @@
 # marks the session cookie Secure.
 
 use std.cli.cli_util.{get_cli_args}
-use std.io_runtime.{env_get, exit}
+use std.io_runtime.{env_get, exit, file_exists}
+use std.nogc_sync_mut.io.tcp.{TcpStream}
 use std.nogc_async_mut.http_server.server.{HttpServer}
 use std.nogc_async_mut.http_server.types.{LocationConfig, HttpRequestData, HttpResponseData, default_server_config, default_location_config, default_response_data}
 use std.nogc_async_mut.http_server.handler.{HandlerRegistry}
-use server.store.{ErpStore, ErpCtx, erp_open, erp_query, erp_set_meta, erp_t, erp_col, erp_any}
+use server.store.{ErpStore, ErpCtx, erp_open, erp_own, erp_query, erp_set_meta, erp_t, erp_col, erp_any}
 use server.auth.{erp_add_user, erp_set_password}
 use server.books.{erp_check_books}
 use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_daily_backup}
@@ -42,13 +43,18 @@ fn erp_reason(status: i64) -> text:
         _: "Service Unavailable"
 
 fn erp_serve_request(req: HttpRequestData, loc: LocationConfig) -> HttpResponseData:
+    val app = _erp_app[0]
     var cookie = ""
+    var client = req.peer_addr
     for h in req.headers:
         if h.0.to_lower() == "cookie": cookie = h.1
-    val app = _erp_app[0]
+        # Only the entry our own proxy appended can be trusted: the last one.
+        if app.secure_cookie and h.0.to_lower() == "x-forwarded-for":
+            val hops = h.1.split(",")
+            client = hops[hops.len() - 1].trim()
     val note = erp_daily_backup(app)
     if note != "": print "[erp] {note}"
-    val reply = erp_handle(app, ErpRequest(method: req.method, path: req.path, query: req.query, cookie: cookie, body: req.body))
+    val reply = erp_handle(app, ErpRequest(method: req.method, path: req.path, query: req.query, cookie: cookie, body: req.body, client: client))
     var out = default_response_data(reply.status, erp_reason(reply.status), reply.body)
     var headers = reply.headers
     headers.push(("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"))
@@ -91,6 +97,9 @@ fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text
     val problem = erp_check_books(store)
     if problem != "": return Err("books check failed: {problem}")
     _erp_app.push(erp_app_new(store, https, erp_opt(args, "--backups", path + ".backups")))
+    # The listener shares ports between processes, so a second server on the
+    # same address would silently take half of the first one's visitors.
+    if TcpStream.connect(listen).is_ok(): return Err("something is already listening on {listen}")
     var location = default_location_config()
     location.handler_type = "erp"
     var config = default_server_config()
@@ -118,6 +127,14 @@ fn main():
     val command = if args.len() > 0: args[0] else: ""
     if path == "" or not ["init", "serve", "check", "passwd"].contains(command):
         erp_fail("usage: erp-server init|serve|check|passwd --db FILE [options]")
+        return
+    # A mistyped path must not become an empty company that "ties out".
+    if command != "init" and not file_exists(path):
+        erp_fail("no database at {path}")
+        return
+    val owner = erp_own(path)
+    if owner.is_err():
+        erp_fail(owner.unwrap_err())
         return
     val store = match erp_open(path):
         Ok(opened): opened

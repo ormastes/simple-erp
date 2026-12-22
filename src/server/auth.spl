@@ -12,7 +12,10 @@ use server.store.{ErpStore, ErpCtx, erp_t, erp_i, erp_col, erp_txt, erp_query, e
 # hashes; each stored hash carries its own count, so raising it is safe.
 val ERP_KDF_ROUNDS: i64 = 210000
 val ERP_SESSION_MICROS: i64 = 43200000000    # 12 hours
-val ERP_LOCK_AFTER: i64 = 5
+# Per-address limits in app.spl stop ordinary guessing. This account lock only
+# answers an attack from many addresses, so a single visitor cannot lock out
+# a user on purpose.
+val ERP_LOCK_AFTER: i64 = 100
 val ERP_LOCK_MICROS: i64 = 900000000         # 15 minutes
 val ERP_MIN_PASSWORD: i64 = 10
 
@@ -30,10 +33,11 @@ pub fn erp_allowed(role: text, action: text) -> bool:
     if role == "admin": return true
     if not erp_roles().contains(role): return false
     if action == "read": return true
+    if role == "viewer": return action == "books.read"
     match role:
-        "accountant": ["party.add", "item.add", "quote.post", "quote.invoice", "sale.post", "purchase.post", "payment.post", "payment.void", "doc.void", "journal.post", "account.add", "period.close", "stock.count", "audit.read"].contains(action)
-        "sales": ["party.add", "quote.post", "quote.invoice", "sale.post", "payment.post"].contains(action)
-        "warehouse": ["party.add", "item.add", "purchase.post", "stock.count"].contains(action)
+        "accountant": ["party.add", "item.add", "quote.post", "quote.invoice", "sale.post", "purchase.post", "payment.post", "payment.void", "doc.void", "journal.post", "account.add", "period.close", "stock.count", "audit.read", "books.read", "bill.pay", "credit.post", "item.edit", "party.edit"].contains(action)
+        "sales": ["party.add", "quote.post", "quote.invoice", "sale.post", "payment.post", "party.edit"].contains(action)
+        "warehouse": ["party.add", "item.add", "purchase.post", "stock.count", "item.edit"].contains(action)
         _: false
 
 # --- passwords --------------------------------------------------------------
@@ -123,8 +127,9 @@ pub fn erp_login(store: ErpStore, name: text, password: text) -> Result<text, te
         return Err(bad)
     val user = rows[0]
     val id = erp_col(user, "id")
-    if erp_col(user, "locked_until") > now: return Err("too many failed attempts; try again in 15 minutes")
-    if not erp_password_ok(password, erp_txt(user, "pw")) or erp_col(user, "active") == 0:
+    # Same work and same answer whether locked, inactive or wrong.
+    if not erp_password_ok(password, erp_txt(user, "pw")) or erp_col(user, "active") == 0 or erp_col(user, "locked_until") > now:
+        if erp_col(user, "locked_until") > now: return Err(bad)
         val failed = erp_col(user, "failed") + 1
         val lock = if failed >= ERP_LOCK_AFTER: now + ERP_LOCK_MICROS else: 0
         val _ = erp_exec(store, "UPDATE users SET failed = ?, locked_until = ? WHERE id = ?", [erp_i(if lock > 0: 0 else: failed), erp_i(lock), erp_i(id)])?

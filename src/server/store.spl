@@ -10,6 +10,7 @@ use std.database.sql.types.{DbValue, DbRow}
 use std.common.crypto.sha256.{sha256_text}
 use std.common.time_utils.{timestamp_get_year, timestamp_get_month, timestamp_get_day}
 use std.io_runtime.{time_now_unix_micros}
+use std.nogc_sync_mut.io.file_ops.{file_lock}
 
 val ERP_SCHEMA_VERSION: i64 = 1
 
@@ -29,11 +30,17 @@ pub fn erp_t(s: text) -> DbValue:
 pub fn erp_i(n: i64) -> DbValue:
     DbValue.Integer(value: n)
 
+# A column the query did not select is a programming error. Stopping is safer
+# than carrying a made-up zero into the books. (All columns are NOT NULL.)
 pub fn erp_col(row: DbRow, name: text) -> i64:
-    row.get_int(name) ?? 0
+    match row.get_int(name):
+        Some(n): n
+        nil: panic("erp: no integer column '{name}' in this row")
 
 pub fn erp_txt(row: DbRow, name: text) -> text:
-    row.get_text(name) ?? ""
+    match row.get_text(name):
+        Some(s): s
+        nil: panic("erp: no text column '{name}' in this row")
 
 fn erp_schema() -> [text]:
     [
@@ -48,11 +55,12 @@ fn erp_schema() -> [text]:
         "CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY, day TEXT NOT NULL, memo TEXT NOT NULL, source TEXT NOT NULL, ref INTEGER NOT NULL, user_id INTEGER NOT NULL)",
         "CREATE TABLE IF NOT EXISTS lines (id INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL, day TEXT NOT NULL, account INTEGER NOT NULL, amount INTEGER NOT NULL)",
         "CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, number TEXT NOT NULL, party_id INTEGER NOT NULL, reference TEXT NOT NULL, day TEXT NOT NULL, due TEXT NOT NULL, subtotal INTEGER NOT NULL, tax INTEGER NOT NULL, total INTEGER NOT NULL, paid INTEGER NOT NULL, status TEXT NOT NULL, entry_id INTEGER NOT NULL)",
-        "CREATE TABLE IF NOT EXISTS doc_lines (id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL, item_id INTEGER NOT NULL, descr TEXT NOT NULL, qty INTEGER NOT NULL, price INTEGER NOT NULL, tax_bps INTEGER NOT NULL, amount INTEGER NOT NULL, tax INTEGER NOT NULL, cost INTEGER NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS doc_lines (id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL, item_id INTEGER NOT NULL, descr TEXT NOT NULL, qty INTEGER NOT NULL, price INTEGER NOT NULL, tax_bps INTEGER NOT NULL, amount INTEGER NOT NULL, tax INTEGER NOT NULL, cost INTEGER NOT NULL, credited INTEGER NOT NULL DEFAULT 0)",
         "CREATE TABLE IF NOT EXISTS payments (id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL, day TEXT NOT NULL, amount INTEGER NOT NULL, account INTEGER NOT NULL, entry_id INTEGER NOT NULL, voided INTEGER NOT NULL)",
         "CREATE TABLE IF NOT EXISTS moves (id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL, day TEXT NOT NULL, qty INTEGER NOT NULL, value INTEGER NOT NULL, source TEXT NOT NULL, ref INTEGER NOT NULL)",
         "CREATE INDEX IF NOT EXISTS lines_entry ON lines (entry_id)",
         "CREATE INDEX IF NOT EXISTS doc_lines_doc ON doc_lines (doc_id)",
+        "CREATE INDEX IF NOT EXISTS moves_item ON moves (item_id)",
         "CREATE INDEX IF NOT EXISTS payments_doc ON payments (doc_id)",
         "CREATE UNIQUE INDEX IF NOT EXISTS users_name ON users (name)",
         "CREATE UNIQUE INDEX IF NOT EXISTS items_sku ON items (sku)",
@@ -105,7 +113,7 @@ pub fn erp_sum(store: ErpStore, sql: text, params: [DbValue]) -> Result<i64, tex
     val rows = erp_query(store, sql, params)?
     if rows.len() == 0:
         return Ok(0)
-    Ok(erp_col(rows[0], "s"))
+    Ok(rows[0].get_int("s") ?? 0)   # SUM over no rows is NULL
 
 pub fn erp_meta(store: ErpStore, key: text) -> text:
     match erp_query(store, "SELECT v FROM meta WHERE k = ?", [erp_t(key)]):
@@ -119,10 +127,18 @@ pub fn erp_set_meta(store: ErpStore, key: text, value: text) -> Result<i64, text
         return Ok(n)
     erp_exec(store, "INSERT INTO meta (k, v) VALUES (?, ?)", [erp_t(key), erp_t(value)])
 
+# Takes ownership of the company file until this process ends. The engine
+# allows several processes, but each keeps its own copy in memory, so a second
+# one would make the first refuse writes and show old data.
+pub fn erp_own(path: text) -> Result<i64, text>:
+    val handle = file_lock(path + ".owner.lock", 0)
+    if handle < 0: return Err("{path} is in use by a running erp-server (or its directory is not writable)")
+    Ok(handle)
+
 pub fn erp_open(path: text) -> Result<ErpStore, text>:
     val db = match PureDatabase.open(path):
         Ok(opened): opened
-        Err(e): return Err("cannot open database {path} (the directory must exist and be writable, and no other server may hold it): {e}")
+        Err(e): return Err("cannot open database {path} (the directory must exist and be writable): {e}")
     val store = ErpStore(db: db, path: path)
     # A version check must precede any DDL: an older server must not touch a
     # newer company file.
@@ -229,5 +245,11 @@ fn erp_pad2(n: i64) -> text:
 pub fn erp_day_of(micros: i64) -> text:
     "{timestamp_get_year(micros)}-{erp_pad2(timestamp_get_month(micros))}-{erp_pad2(timestamp_get_day(micros))}"
 
-pub fn erp_today() -> text:
-    erp_day_of(time_now_unix_micros())
+# The company's calendar day: "utc_offset_minutes" is a setting, so early
+# morning entries in Seoul are not dated yesterday.
+pub fn erp_today(store: ErpStore) -> text:
+    erp_day_in(store, 0)
+
+pub fn erp_day_in(store: ErpStore, days: i64) -> text:
+    val offset = erp_meta(store, "utc_offset_minutes").to_int() ?? 0
+    erp_day_of(time_now_unix_micros() + offset * 60000000 + days * 86400000000)

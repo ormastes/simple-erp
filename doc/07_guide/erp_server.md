@@ -1,7 +1,9 @@
 # ERP Server: operator guide
 
 One process serves one company from one database file. Run a second process
-with a second file for a second company; they share nothing.
+with a second file and a second `--listen` port for a second company; they
+share nothing. A file can be used by one process at a time: stop the server
+before `check` or `passwd`.
 
 ## Install
 
@@ -15,23 +17,31 @@ ERP_PASSWORD='choose a long one' /opt/erp/erp-server init --db /var/lib/erp/comp
 HTTP. For access from other machines put a TLS-terminating reverse proxy in
 front, on the same host, and add `--behind-https`; this marks the session
 cookie `Secure`. Without that flag the server refuses any address other than
-loopback. Let the service manager restart the process on failure: a commit is
-on disk before the user sees it succeed.
+loopback. The proxy must append the client address to `X-Forwarded-For`;
+sign-in limits use it. Run the service under its own user with `umask 077`, so
+that nobody else can read the books, and let the service manager restart the process on failure: a commit is on disk before
+the user sees it succeed. `/healthz` answers 503 when the database refuses
+writes; restart the server then.
 
 ## First day
 
-1. Settings: company details, then one user per person.
-2. Items: SKU, sale price, tax rate. Enter opening stock with a stock count.
+1. Settings: company details and UTC offset (it decides what "today" is), then
+   one user per person.
+2. Items: SKU, sale price, tax rate. Enter opening stock with a stock count;
+   an item's first count is credited to Owner Equity.
 3. Contacts: customers and suppliers.
-4. Journal: opening bank balance and equity (accounts 105 and 300).
+4. Unpaid invoices and bills from the old system: enter each with its open
+   amount on a description-only line, then move the totals out of this year's
+   result with a journal entry between 400 or 510 and 300.
+5. Journal: opening bank balance and equity (accounts 105 and 300).
 
 | Role | May |
 |---|---|
 | admin | everything, including users, settings and backup |
-| accountant | all documents, payments, voids, journal, period close, audit trail |
-| sales | contacts, quotes, invoices, payments |
+| accountant | all documents, payments, credits, voids, journal, reports, period close, audit trail |
+| sales | contacts, quotes, invoices, customer payments |
 | warehouse | contacts, items, bills, stock counts |
-| viewer | read only |
+| viewer | read everything, including reports |
 
 ## Rules the server keeps
 
@@ -41,16 +51,22 @@ on disk before the user sees it succeed.
 - Money is whole cents and quantities are thousandths. Tax is rounded per line.
 - Stock cannot go negative. Issues are costed at moving average.
 - A form submitted twice is recorded once.
+- A credit note takes back part of an invoice or bill line, optionally with
+  the goods. It reduces what is still owed; what was already paid is refunded
+  from Cash or Bank.
+- A stock count is compared with today's quantity, so it cannot be dated before
+  the item's last movement.
 - After "Close books" nothing can be dated on or before that day. A close
   cannot be undone.
-- Five failed sign-ins lock an account for 15 minutes.
+- Ten failed sign-ins from one address block that address for up to 15 minutes;
+  a hundred on one account lock the account.
 
 ## Backup, restore, check
 
 The first request of each day writes a verified copy to
 `<database>.backups/` (`--backups` changes the directory). Settings has a
 "Back up now" button. Copy that directory to another machine; the server does
-not delete old copies.
+not delete old copies. A failed backup is shown on the Home page.
 
 To restore: stop the server, move the database file and its `.wal` file
 aside, copy a backup into place, then run `erp-server check --db FILE`. It
@@ -64,10 +80,15 @@ A forgotten password: stop the server, then
 
 - One currency per company. No payroll, bank import, e-mail or PDF export
   (print an invoice from the browser).
-- No partial credit note: void the payment and the invoice, then reissue.
+- Bills for services post to 510 Operating Expense; move them to another
+  account with a journal entry. No bank reconciliation.
+- A sale may be dated before the purchase that supplied it.
 - Tax is a rate per line and a ledger account (210 collected, 130 paid). Check
   the invoice layout and reports against your local rules.
-- Requests are handled one at a time.
+- Requests are handled one at a time. With 10,000 invoices a posting takes
+  about 5 ms and the slowest page 1.5 s, but a backup takes about 12 s, during
+  which others wait, and a start takes about 15 s (measured with the
+  development compiler on an ARM server).
 - The audit trail detects edits; it does not stop someone who can write to the
   database file from rebuilding the whole chain. Protect the file and keep
   backups elsewhere.

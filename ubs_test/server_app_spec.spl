@@ -12,7 +12,7 @@ use std.io_runtime.{dir_create_all, file_delete}
 use server.store.{ErpStore, ErpCtx, erp_open, erp_set_meta}
 use server.auth.{erp_add_user}
 use server.books.{erp_check_books}
-use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_backup}
+use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_backup, erp_daily_backup}
 
 fn boot(name: text) -> ErpApp:
     val path = "build/server_app_{name}.db"
@@ -32,11 +32,11 @@ fn header(r: ErpReply, name: text) -> text:
     ""
 
 fn login(app: ErpApp, name: text, password: text) -> text:
-    val r = erp_handle(app, ErpRequest(method: "POST", path: "/login", query: "", cookie: "", body: "name={name}&password={password}"))
+    val r = erp_handle(app, ErpRequest(method: "POST", path: "/login", query: "", cookie: "", body: "name={name}&password={password}", client: "10.0.0.1"))
     header(r, "Set-Cookie").split(";")[0]
 
 fn get(app: ErpApp, cookie: text, path: text, query: text) -> ErpReply:
-    erp_handle(app, ErpRequest(method: "GET", path: path, query: query, cookie: cookie, body: ""))
+    erp_handle(app, ErpRequest(method: "GET", path: path, query: query, cookie: cookie, body: "", client: "10.0.0.1"))
 
 fn between(s: text, start: text, stop: text) -> text:
     val at = s.index_of(start)
@@ -48,7 +48,7 @@ fn csrf(app: ErpApp, cookie: text) -> text:
     between(get(app, cookie, "/", "").body, "name=\"csrf\" value=\"", "\"")
 
 fn send(app: ErpApp, cookie: text, path: text, key: text, fields: text) -> ErpReply:
-    erp_handle(app, ErpRequest(method: "POST", path: path, query: "", cookie: cookie, body: "csrf={csrf(app, cookie)}&key={key}&{fields}"))
+    erp_handle(app, ErpRequest(method: "POST", path: path, query: "", cookie: cookie, body: "csrf={csrf(app, cookie)}&key={key}&{fields}", client: "10.0.0.1"))
 
 fn setup(app: ErpApp, root: text):
     expect(send(app, root, "/parties", "p1", "kind=customer&name=Acme+%3Cb%3E%26+S%C3%B8n&email=a%40b.c").status).to_equal(303)
@@ -64,12 +64,44 @@ describe "ERP access":
         val amy = login(app, "amy", "battery+staple")
         expect(amy).to_start_with("erp_session=")
         expect(get(app, amy, "/", "").status).to_equal(200)
-        val forged = erp_handle(app, ErpRequest(method: "POST", path: "/parties", query: "", cookie: amy, body: "key=x&kind=customer&name=Evil"))
+        val forged = erp_handle(app, ErpRequest(method: "POST", path: "/parties", query: "", cookie: amy, body: "key=x&kind=customer&name=Evil", client: "10.0.0.1"))
         expect(forged.status).to_equal(403)
         expect(send(app, amy, "/users", "u", "name=me&role=admin&password=longenough1").status).to_equal(403)
         expect(send(app, amy, "/close", "c", "day=2026-01-31").status).to_equal(403)
         send(app, amy, "/logout", "", "")
         expect(header(get(app, amy, "/", ""), "Location")).to_equal("/login")
+
+    it "keeps company figures and supplier payments from sales staff":
+        val app = boot("roles")
+        val root = login(app, "root", "correct+horse")
+        setup(app, root)
+        val amy = login(app, "amy", "battery+staple")
+        for path in ["/journal", "/reports", "/ledger", "/export/ledger.csv", "/export/docs.csv"]:
+            expect("{path} {get(app, amy, path, "account=520").status}").to_equal("{path} 403")
+        expect(get(app, amy, "/", "").body.contains("Profit")).to_equal(false)
+        expect(send(app, amy, "/pay", "x", "doc=1&day=2026-01-15&amount=1.00&account=105").status).to_equal(403)
+    it "stops a password guesser without locking anyone else out":
+        val app = boot("guess")
+        for attempt in 0..10:
+            login(app, "root", "wrong+guess+{attempt}")
+        expect(login(app, "root", "correct+horse")).to_equal("")
+        val elsewhere = erp_handle(app, ErpRequest(method: "POST", path: "/login", query: "", cookie: "", body: "name=root&password=correct+horse", client: "10.0.0.2"))
+        expect(elsewhere.status).to_equal(303)
+    it "never drops a different form that carries an already used key":
+        val app = boot("keys")
+        val root = login(app, "root", "correct+horse")
+        expect(send(app, root, "/parties", "same", "kind=customer&name=One").status).to_equal(303)
+        expect(send(app, root, "/parties", "same", "kind=customer&name=Two").status).to_equal(303)
+        expect(send(app, root, "/parties", "same", "kind=customer&name=Two").status).to_equal(303)
+        val page = get(app, root, "/parties", "").body
+        expect(page).to_contain(">One<")
+        expect(page).to_contain(">Two<")
+    it "shows a failed backup on the home page":
+        val app = boot("badbackup")
+        val root = login(app, "root", "correct+horse")
+        app.backup_dir = "/proc/no-such-place"
+        expect(erp_daily_backup(app)).to_contain("ERROR")
+        expect(get(app, root, "/", "").body).to_contain("The last backup failed")
 
 describe "ERP working day":
     it "runs quote to cash, survives a restart, and closes the month":
@@ -90,6 +122,8 @@ describe "ERP working day":
         val rejected = send(app, root, "/pay", "pay2", "doc=3&day=2026-01-16&amount=20.01&account=105")
         expect(rejected.status).to_equal(422)
         expect(rejected.body).to_contain("exceeds the 20.00 due")
+        expect(send(app, root, "/items/edit", "e1", "item=1&name=Bolt+M8&price=3.00&tax=10&reorder=5").status).to_equal(303)
+        expect(send(app, root, "/parties/edit", "e2", "party=1&name=Acme&address=New+street").status).to_equal(303)
         val before = get(app, root, "/export/trial.csv", "").body
         app.store.db.close()
         val again = erp_app_new(erp_open("build/server_app_day.db").unwrap(), false, "build/server_app_backups")
@@ -103,7 +137,7 @@ describe "ERP working day":
         val app = boot("pages")
         val root = login(app, "root", "correct+horse")
         setup(app, root)
-        for page in [("/", ""), ("/docs", "kind=sale"), ("/docs", "kind=purchase"), ("/doc/new", "kind=sale"), ("/doc", "id=1"), ("/parties", ""), ("/statement", "party=2"), ("/items", ""), ("/journal", ""), ("/reports", ""), ("/ledger", "account=200"), ("/settings", "")]:
+        for page in [("/", ""), ("/docs", "kind=sale"), ("/docs", "kind=purchase"), ("/doc/new", "kind=sale"), ("/doc", "id=1"), ("/parties", ""), ("/statement", "party=2"), ("/items", ""), ("/item", "id=1"), ("/journal", ""), ("/reports", ""), ("/ledger", "account=200"), ("/settings", "")]:
             expect("{page.0} {get(app, root, page.0, page.1).status}").to_equal("{page.0} 200")
         expect(get(app, root, "/nope", "").status).to_equal(404)
         val half = send(app, root, "/doc/new", "h", "kind=sale&party=1&day=2026-01-08&due=2026-01-20&item1=1&qty1=1&descr2=Forgot")

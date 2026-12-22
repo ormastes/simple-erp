@@ -4,25 +4,28 @@
 # so the whole application can be tested without a listener. Order for every
 # write: session -> CSRF token -> role -> validation -> one transaction.
 
-use server.store.{ErpStore, ErpCtx, erp_i, erp_col, erp_one, erp_set_meta, erp_meta, erp_open, erp_today, erp_begin, erp_finish}
+use server.store.{ErpStore, ErpCtx, erp_i, erp_col, erp_txt, erp_one, erp_set_meta, erp_meta, erp_open, erp_today, erp_begin, erp_finish}
 use server.num.{ERP_MAX_MONEY, ERP_MAX_QTY, erp_parse_decimal, erp_day_ok}
 use server.auth.{ErpSession, erp_allowed, erp_login, erp_logout, erp_session, erp_add_user, erp_set_password, erp_set_active}
-use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_account, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_check_books}
-use server.pages.{ErpView, erp_css, erp_login_page, erp_page, erp_error_box, erp_home, erp_docs_page, erp_new_doc_page, erp_doc_page, erp_parties_page, erp_statement_page, erp_items_page, erp_journal_page, erp_reports_page, erp_ledger_page, erp_settings_page, erp_csv}
+use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_account, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_check_books, erp_credit, erp_edit_item, erp_edit_party}
+use server.pages.{ErpView, erp_css, erp_login_page, erp_page, erp_error_box, erp_home, erp_docs_page, erp_new_doc_page, erp_doc_page, erp_parties_page, erp_statement_page, erp_items_page, erp_item_page, erp_journal_page, erp_reports_page, erp_ledger_page, erp_settings_page, erp_csv}
+use std.common.crypto.sha256.{sha256_text}
 use std.common.crypto.constant_time.{constant_time_compare}
 use std.nogc_sync_mut.io.crypto_sffi.{random_hex}
 use std.nogc_sync_mut.web_framework.form_parser.{parse_url_encoded_utf8}
 use std.io_runtime.{time_now_unix_micros, file_copy, dir_create_all}
 
 val ERP_ALL_ROWS: i64 = 9223372036854775807
-val ERP_LOGINS_PER_MINUTE: i64 = 20
+val ERP_LOGIN_WINDOW_MICROS: i64 = 900000000   # 15 minutes
+val ERP_LOGIN_FAILURES: i64 = 10             # per client address and window
 
 class ErpApp:
     store: ErpStore
     secure_cookie: bool
     backup_dir: text
-    login_minute: i64
-    login_count: i64
+    login_window: i64
+    login_failures: Dict<text, i64>
+    healthy_minute: i64
 
 struct ErpRequest:
     val method: text
@@ -30,6 +33,7 @@ struct ErpRequest:
     val query: text
     val cookie: text
     val body: text
+    val client: text     # address, for sign-in limits
 
 struct ErpReply:
     val status: i64
@@ -37,7 +41,7 @@ struct ErpReply:
     val body: text
 
 pub fn erp_app_new(store: ErpStore, secure_cookie: bool, backup_dir: text) -> ErpApp:
-    ErpApp(store: store, secure_cookie: secure_cookie, backup_dir: backup_dir, login_minute: 0, login_count: 0)
+    ErpApp(store: store, secure_cookie: secure_cookie, backup_dir: backup_dir, login_window: 0, login_failures: {}, healthy_minute: 0)
 
 fn erp_reply(status: i64, kind: text, body: text) -> ErpReply:
     ErpReply(status: status, headers: [("Content-Type", kind), ("Cache-Control", "no-store")], body: body)
@@ -71,10 +75,27 @@ fn erp_fd(form: Dict<text, text>, name: text, places: i64, limit: i64) -> Result
         Ok(n): Ok(n)
         Err(e): Err("{name}: {e}")
 
+# Reads keep working when writes are refused (disk full, file replaced), so
+# health means a real commit, at most once a minute.
+fn erp_can_write(app0: ErpApp) -> bool:
+    var app = app0
+    val minute = time_now_unix_micros() / 60000000
+    if minute == app.healthy_minute: return true
+    if erp_set_meta(app.store, "health", "{minute}").is_err(): return false
+    app.healthy_minute = minute
+    true
+
+# The fields of a form without its CSRF token, which changes per session.
+fn erp_content(body: text) -> text:
+    var kept: [text] = []
+    for part in body.split("&"):
+        if not part.starts_with("csrf="): kept.push(part)
+    sha256_text(kept.join("&"))
+
 pub fn erp_handle(app: ErpApp, req: ErpRequest) -> ErpReply:
     if req.path == "/style.css": return ErpReply(status: 200, headers: [("Content-Type", "text/css; charset=utf-8"), ("Cache-Control", "max-age=3600")], body: erp_css())
     if req.path == "/healthz":
-        return if erp_meta(app.store, "schema_version") != "": erp_reply(200, "text/plain", "ok\n") else: erp_reply(503, "text/plain", "database unavailable\n")
+        return if erp_can_write(app): erp_reply(200, "text/plain", "ok\n") else: erp_reply(503, "text/plain", "database unavailable\n")
     if req.method != "GET" and req.method != "HEAD" and req.method != "POST": return erp_reply(405, "text/plain", "method not allowed\n")
     val form = parse_url_encoded_utf8(if req.method == "POST": req.body else: req.query)
     if req.path == "/login": return erp_do_login(app, req, form)
@@ -87,7 +108,9 @@ pub fn erp_handle(app: ErpApp, req: ErpRequest) -> ErpReply:
         nil: return erp_reply(503, "text/plain", "random source unavailable\n")
     val view = ErpView(store: app.store, who: who, key: key)
     if req.method != "POST":
+        if req.path.starts_with("/export/") and not erp_allowed(who.role, "books.read"): return erp_denied(view)
         if req.path.starts_with("/export/"): return erp_export(app.store, req.path.slice(8, req.path.len()), form)
+        if erp_is_books(req.path) and not erp_allowed(who.role, "books.read"): return erp_denied(view)
         return match erp_get(view, req.path, form, ""):
             Ok(html): erp_html(200, html)
             Err(e): erp_html(404, erp_page(view, "Not available", erp_error_box(e)))
@@ -98,12 +121,13 @@ pub fn erp_handle(app: ErpApp, req: ErpRequest) -> ErpReply:
         return ErpReply(status: 303, headers: [("Location", "/login"), erp_set_cookie(app, "", 0)], body: "")
     val action = erp_action_of(req.path, form)
     if action == "": return erp_html(404, erp_page(view, "Not found", ""))
-    if action != "own.password" and not erp_allowed(who.role, action):
-        return erp_html(403, erp_page(view, "Not allowed", erp_error_box("Your role ({who.role}) may not do this.")))
+    if action != "own.password" and not erp_allowed(who.role, action): return erp_denied(view)
+    if action == "payment.post" and not erp_allowed(who.role, "bill.pay") and erp_doc_kind(app.store, erp_fi(form, "doc")) != "sale": return erp_denied(view)
     if erp_f(form, "key") == "": return erp_html(400, erp_page(view, "Bad form", erp_error_box("The form is incomplete. Reload the page and try again.")))
-    # The key is bound to the user so nobody can probe or block another
-    # user's submissions.
-    val ctx = ErpCtx(user_id: who.user_id, role: who.role, key: "{who.user_id}:" + erp_f(form, "key"))
+    # The key covers the user, the form and its content: sending the same form
+    # twice records it once, while two different forms from one page (or an
+    # edited one) are two requests, never silently dropped.
+    val ctx = ErpCtx(user_id: who.user_id, role: who.role, key: "{who.user_id}:{req.path}:" + erp_f(form, "key") + ":" + erp_content(req.body))
     match erp_write(app, ctx, who, req.path, form):
         Ok(next): erp_go(next)
         Err(message):
@@ -115,17 +139,32 @@ pub fn erp_handle(app: ErpApp, req: ErpRequest) -> ErpReply:
 fn erp_do_login(app0: ErpApp, req: ErpRequest, form: Dict<text, text>) -> ErpReply:
     var app = app0
     if req.method != "POST": return erp_html(200, erp_login_page(""))
-    # Password hashing is deliberately slow and this server is single-owner;
-    # without a cap, anonymous logins could starve signed-in users.
-    val minute = time_now_unix_micros() / 60000000
-    if minute != app.login_minute:
-        app.login_minute = minute
-        app.login_count = 0
-    app.login_count = app.login_count + 1
-    if app.login_count > ERP_LOGINS_PER_MINUTE: return erp_html(429, erp_login_page("Too many sign-ins; wait a minute."))
+    # Only failures count, per client address: a guesser locks out itself.
+    val window = time_now_unix_micros() / ERP_LOGIN_WINDOW_MICROS
+    if window != app.login_window:
+        app.login_window = window
+        app.login_failures = {}
+    val failures = if app.login_failures.contains_key(req.client): app.login_failures[req.client] else: 0
+    if failures >= ERP_LOGIN_FAILURES: return erp_html(429, erp_login_page("Too many failed sign-ins from your address; try again in 15 minutes."))
     match erp_login(app.store, erp_f(form, "name"), erp_f(form, "password")):
         Ok(token): ErpReply(status: 303, headers: [("Location", "/"), erp_set_cookie(app, token, 43200)], body: "")
-        Err(e): erp_html(401, erp_login_page(e))
+        Err(e):
+            app.login_failures[req.client] = failures + 1
+            # A database error is for the operator's log, not the visitor.
+            if e.starts_with("database"): print "[erp] sign-in: {e}"
+            erp_html(401, erp_login_page(if e.starts_with("database"): "Sign-in is unavailable; tell your administrator." else: e))
+
+fn erp_denied(view: ErpView) -> ErpReply:
+    erp_html(403, erp_page(view, "Not allowed", erp_error_box("Your role ({view.who.role}) may not do this.")))
+
+# Pages that show the whole company's figures.
+fn erp_is_books(path: text) -> bool:
+    ["/journal", "/reports", "/ledger"].contains(path)
+
+fn erp_doc_kind(store: ErpStore, doc: i64) -> text:
+    match erp_one(store, "SELECT kind FROM docs WHERE id = ?", [erp_i(doc)], "document"):
+        Ok(row): erp_txt(row, "kind")
+        Err(_): ""
 
 fn erp_export(store: ErpStore, name: text, form: Dict<text, text>) -> ErpReply:
     val to_day = if erp_day_ok(erp_f(form, "to")): erp_f(form, "to") else: "9999-12-31"
@@ -143,9 +182,10 @@ fn erp_get(v: ErpView, path: text, form: Dict<text, text>, message: text) -> Res
         "/parties": erp_parties_page(v, message)
         "/statement": erp_statement_page(v, erp_fi(form, "party"))
         "/items": erp_items_page(v, message)
+        "/item": erp_item_page(v, erp_fi(form, "id"))
         "/journal": erp_journal_page(v, before, message)
         "/reports":
-            val today = erp_today()
+            val today = erp_today(v.store)
             val from_day = if erp_day_ok(erp_f(form, "from")): erp_f(form, "from") else: today.slice(0, 5) + "01-01"
             val to_day = if erp_day_ok(erp_f(form, "to")): erp_f(form, "to") else: today
             erp_reports_page(v, from_day, to_day, message)
@@ -155,11 +195,12 @@ fn erp_get(v: ErpView, path: text, form: Dict<text, text>, message: text) -> Res
 
 fn erp_form_page(path: text) -> text:
     match path:
-        "/pay" | "/payment/void" | "/doc/void" | "/quote/invoice": "/doc"
-        "/stock/count": "/items"
+        "/pay" | "/credit" | "/payment/void" | "/doc/void" | "/quote/invoice": "/doc"
+        "/stock/count" | "/items/edit": "/items"
+        "/parties/edit": "/parties"
         "/accounts": "/journal"
         "/close": "/reports"
-        "/users" | "/users/active" | "/password" | "/backup": "/settings"
+        "/users" | "/users/active" | "/users/password" | "/password" | "/backup": "/settings"
         _: path
 
 # The permission each write path needs; "" = no such path.
@@ -170,6 +211,10 @@ fn erp_action_of(path: text, form: Dict<text, text>) -> text:
             if ["sale", "purchase", "quote"].contains(kind): "{kind}.post" else: ""
         "/pay": "payment.post"
         "/payment/void": "payment.void"
+        "/credit": "credit.post"
+        "/items/edit": "item.edit"
+        "/parties/edit": "party.edit"
+        "/users/password": "user.password"
         "/doc/void": "doc.void"
         "/quote/invoice": "quote.invoice"
         "/parties": "party.add"
@@ -197,6 +242,17 @@ fn erp_write(app: ErpApp, ctx: ErpCtx, who: ErpSession, path: text, form: Dict<t
         "/pay":
             val _ = erp_pay(s, ctx, doc, day, erp_fd(form, "amount", 2, ERP_MAX_MONEY)?, erp_fi(form, "account"))?
             Ok("/doc?id={doc}")
+        "/credit":
+            Ok("/doc?id={erp_credit(s, ctx, erp_fi(form, "line"), erp_fd(form, "qty", 3, ERP_MAX_QTY)?, erp_f(form, "goods") == "1", day, erp_fi(form, "account"), erp_f(form, "reason"))?}")
+        "/items/edit":
+            val _ = erp_edit_item(s, ctx, erp_fi(form, "item"), erp_f(form, "name"), erp_fd(form, "price", 2, ERP_MAX_MONEY)?, erp_fd(form, "tax", 2, 10000)?, erp_fd(form, "reorder", 3, ERP_MAX_QTY)?)?
+            Ok("/items")
+        "/parties/edit":
+            val _ = erp_edit_party(s, ctx, erp_fi(form, "party"), erp_f(form, "name"), erp_f(form, "email"), erp_f(form, "tax_id"), erp_f(form, "address"))?
+            Ok("/parties")
+        "/users/password":
+            val _ = erp_set_password(s, ctx, erp_fi(form, "user"), erp_f(form, "password"))?
+            Ok("/settings")
         "/payment/void":
             Ok("/doc?id={erp_void_payment(s, ctx, erp_fi(form, "payment"), day)?}")
         "/doc/void":
@@ -246,6 +302,9 @@ fn erp_write(app: ErpApp, ctx: ErpCtx, who: ErpSession, path: text, form: Dict<t
 
 fn erp_save_settings(s: ErpStore, form: Dict<text, text>) -> Result<i64, text>:
     if erp_f(form, "company").trim() == "" or erp_f(form, "currency").trim() == "": return Err("company name and currency are required")
+    val offset = erp_f(form, "utc_offset_minutes").trim().to_int() ?? 9999
+    if offset < -720 or offset > 840: return Err("UTC offset is in minutes, from -720 to 840 (Seoul 540)")
+    val _ = erp_set_meta(s, "utc_offset_minutes", "{offset}")?
     for name in ["company", "currency", "company_tax_id", "company_address"]:
         val _ = erp_set_meta(s, name, erp_f(form, name).trim())?
     Ok(1)
@@ -257,7 +316,7 @@ fn erp_form_lines(s: ErpStore, form: Dict<text, text>) -> Result<[ErpDocLine], t
         val qty = erp_fd(form, "qty{n}", 3, ERP_MAX_QTY)?
         if qty == 0:
             # A half-filled line must not vanish silently.
-            if item > 0 or erp_f(form, "descr{n}").trim() != "": return Err("line {n} has no quantity")
+            if item > 0 or erp_f(form, "descr{n}").trim() != "" or erp_f(form, "price{n}").trim() != "": return Err("line {n} has no quantity")
             continue
         var price = erp_fd(form, "price{n}", 2, ERP_MAX_MONEY)?
         var tax = erp_fd(form, "tax{n}", 2, 10000)?
@@ -291,21 +350,25 @@ pub fn erp_backup(app: ErpApp) -> Result<text, text>:
         Ok(_): pass
         Err(e): return Err("backup failed: {e}")
     val _ = dir_create_all(app.backup_dir)
-    val target = app.backup_dir + "/erp-" + erp_today() + "-{time_now_unix_micros()}.db"
+    val target = app.backup_dir + "/erp-" + erp_today(app.store) + "-{time_now_unix_micros()}.db"
     if not file_copy(app.store.path, target): return Err("backup failed: cannot write {target}")
     val copy = erp_open(target)?
     val problem = erp_check_books(copy)
     val _ = copy.db.close()
     if problem != "": return Err("backup {target} failed verification: {problem}")
-    val _ = erp_set_meta(app.store, "last_backup", erp_today())?
+    val _ = erp_set_meta(app.store, "last_backup", erp_today(app.store))?
+    val _ = erp_set_meta(app.store, "backup_error", "")?
     Ok(target)
 
 # Called on each request: the first one of a new day takes the daily backup.
 pub fn erp_daily_backup(app: ErpApp) -> text:
-    if erp_meta(app.store, "last_backup") == erp_today(): return ""
+    val today = erp_today(app.store)
+    if erp_meta(app.store, "last_backup") == today or erp_meta(app.store, "backup_tried") == today: return ""
     match erp_backup(app):
         Ok(path): "backup written: {path}"
         Err(e):
-            # Do not retry on every request; tomorrow or a manual backup will.
-            val _ = erp_set_meta(app.store, "last_backup", erp_today())
+            # Shown on every user's Home page until a backup succeeds. Not
+            # retried on each request; tomorrow or "Back up now" will.
+            val _ = erp_set_meta(app.store, "backup_tried", today)
+            val _ = erp_set_meta(app.store, "backup_error", "{today}: {e}")
             "ERROR {e}"

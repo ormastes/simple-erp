@@ -11,7 +11,7 @@ use std.spec
 use std.io_runtime.{dir_create_all, file_delete}
 use server.store.{ErpStore, ErpCtx, erp_open, erp_query, erp_exec, erp_i, erp_t, erp_col, erp_txt, erp_audit_check}
 use server.num.{erp_parse_decimal, erp_money, erp_qty, erp_mul_div, erp_day_ok}
-use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_balances, erp_check_books}
+use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_credit, erp_balances, erp_check_books}
 
 fn ctx(key: text) -> ErpCtx:
     ErpCtx(user_id: 1, role: "admin", key: key)
@@ -146,6 +146,41 @@ describe "ERP controls":
         expect(err_of(erp_post_journal(s, ctx(""), "2026-01-01", "x", [ErpPost(account: 110, amount: 5), ErpPost(account: 300, amount: -5)]))).to_contain("cannot be posted directly")
         erp_post_journal(s, ctx(""), "2026-01-01", "Capital", [ErpPost(account: 105, amount: 500000), ErpPost(account: 300, amount: -500000)]).unwrap()
         expect(balance(s, 105)).to_equal(500000)
+    it "credits part of a paid invoice, refunds it and restocks the goods":
+        val s = trading("credit")
+        buy(s, "77", 10000, 100).unwrap()
+        sell(s, "", 3000).unwrap()                                  # 3 bolts + 1.5 h
+        val total = 825 + 15000
+        erp_pay(s, ctx(""), 2, "2026-01-11", total, 105).unwrap()
+        val line = 2                                               # line 1 is the bill's
+        expect(err_of(erp_credit(s, ctx(""), line, 1000, true, "2026-01-12", 0, "bent"))).to_contain("choose the account")
+        erp_credit(s, ctx(""), line, 1000, true, "2026-01-12", 105, "bent").unwrap()
+        erp_credit(s, ctx(""), line, 2000, true, "2026-01-12", 105, "bent too").unwrap()
+        expect(err_of(erp_credit(s, ctx(""), line, 1, true, "2026-01-12", 105, "again"))).to_contain("can be credited")
+        expect(balance(s, 105)).to_equal(15000)
+        expect(balance(s, 110)).to_equal(0)
+        expect(balance(s, 120)).to_equal(1000)
+        expect(balance(s, 210)).to_equal(0)
+        expect(balance(s, 400)).to_equal(-15000)
+        expect(erp_void_payment(s, ctx(""), 1, "2026-01-13").is_err()).to_equal(true)
+        expect(erp_void_doc(s, ctx(""), 2, "2026-01-13", "x").is_err()).to_equal(true)
+        expect(erp_check_books(s)).to_equal("")
+    it "reduces what an unpaid bill owes when goods go back to the supplier":
+        val s = trading("debit")
+        buy(s, "77", 10000, 100).unwrap()
+        erp_credit(s, ctx(""), 1, 4000, true, "2026-01-12", 0, "wrong size").unwrap()
+        expect(balance(s, 200)).to_equal(-660)
+        expect(balance(s, 120)).to_equal(600)
+        expect(erp_check_books(s)).to_equal("")
+    it "treats a first count as opening equity and refuses a backdated count":
+        val s = trading("opening")
+        erp_count_stock(s, ctx(""), 1, "2026-01-01", 100000, 100, "opening stock").unwrap()
+        expect(balance(s, 300)).to_equal(-10000)
+        expect(balance(s, 530)).to_equal(0)
+        sell(s, "", 10000).unwrap()
+        expect(err_of(erp_count_stock(s, ctx(""), 1, "2026-01-02", 100000, 0, "late"))).to_contain("on or after")
+        expect(err_of(erp_pay(s, ctx(""), 1, "2099-01-01", 100, 105))).to_contain("more than a month ahead")
+        expect(erp_check_books(s)).to_equal("")
     it "refuses any posting into a closed period":
         val s = trading("close")
         expect(erp_close_through(s, ctx(""), "2999-01-01").is_err()).to_equal(true)
