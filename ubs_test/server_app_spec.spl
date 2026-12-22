@@ -8,7 +8,7 @@ uses: sign in, set up, quote, invoice, get paid, restart, and close the month.
 """
 
 use std.spec
-use std.io_runtime.{file_delete}
+use std.io_runtime.{dir_create_all, file_delete}
 use server.store.{ErpStore, ErpCtx, erp_open, erp_set_meta}
 use server.auth.{erp_add_user}
 use server.books.{erp_check_books}
@@ -16,6 +16,7 @@ use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_backu
 
 fn boot(name: text) -> ErpApp:
     val path = "build/server_app_{name}.db"
+    dir_create_all("build")
     for suffix in ["", ".wal", ".commit.lock"]:
         file_delete(path + suffix)
     val s = erp_open(path).unwrap()

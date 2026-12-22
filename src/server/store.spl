@@ -116,7 +116,7 @@ pub fn erp_set_meta(store: ErpStore, key: text, value: text) -> Result<i64, text
 pub fn erp_open(path: text) -> Result<ErpStore, text>:
     val db = match PureDatabase.open(path):
         Ok(opened): opened
-        Err(e): return Err("cannot open database {path}: {e}")
+        Err(e): return Err("cannot open database {path} (the directory must exist and be writable, and no other server may hold it): {e}")
     val store = ErpStore(db: db, path: path)
     # A version check must precede any DDL: an older server must not touch a
     # newer company file.

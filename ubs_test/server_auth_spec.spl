@@ -7,7 +7,7 @@ failures lock the account, and roles fail closed.
 """
 
 use std.spec
-use std.io_runtime.{file_delete}
+use std.io_runtime.{dir_create_all, file_delete}
 use server.store.{ErpStore, ErpCtx, erp_open, erp_query, erp_exec, erp_txt, erp_set_meta}
 use server.auth.{erp_allowed, erp_add_user, erp_set_password, erp_set_active, erp_login, erp_session, erp_logout, erp_password_ok}
 
@@ -16,6 +16,7 @@ fn admin_ctx() -> ErpCtx:
 
 fn with_users(name: text) -> ErpStore:
     val path = "build/server_auth_{name}.db"
+    dir_create_all("build")
     for suffix in ["", ".wal", ".commit.lock"]:
         file_delete(path + suffix)
     val s = erp_open(path).unwrap()

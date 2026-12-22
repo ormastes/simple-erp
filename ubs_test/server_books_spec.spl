@@ -8,7 +8,7 @@ would make the ledger disagree with the invoices or the shelf.
 """
 
 use std.spec
-use std.io_runtime.{file_delete}
+use std.io_runtime.{dir_create_all, file_delete}
 use server.store.{ErpStore, ErpCtx, erp_open, erp_query, erp_exec, erp_i, erp_t, erp_col, erp_txt, erp_audit_check}
 use server.num.{erp_parse_decimal, erp_money, erp_qty, erp_mul_div, erp_day_ok}
 use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_balances, erp_check_books}
@@ -18,6 +18,7 @@ fn ctx(key: text) -> ErpCtx:
 
 fn fresh(name: text) -> ErpStore:
     val path = "build/server_books_{name}.db"
+    dir_create_all("build")
     for suffix in ["", ".wal", ".commit.lock"]:
         file_delete(path + suffix)
     erp_open(path).unwrap()
