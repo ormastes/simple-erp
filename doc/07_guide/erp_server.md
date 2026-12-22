@@ -13,6 +13,9 @@ ERP_PASSWORD='choose a long one' /opt/erp/erp-server init --db /var/lib/erp/comp
 /opt/erp/erp-server serve --db /var/lib/erp/company.db
 ```
 
+`SIMPLE_HOME` must be at or after commit `e70a63ab27c` of `ormastes/simple`
+(branch `release/1.0.0`); older libraries cannot reopen the books.
+
 `serve` listens on `127.0.0.1:8080` (`--listen` changes it) and speaks plain
 HTTP. For access from other machines put a TLS-terminating reverse proxy in
 front, on the same host, and add `--behind-https`; this marks the session

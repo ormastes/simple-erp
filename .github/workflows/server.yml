@@ -1,8 +1,10 @@
 name: Server
 
 # The native build of the ERP server takes about an hour, so it runs after a
-# merge and weekly rather than on every pull request.
+# merge, weekly, and on pull requests that change the build itself.
 on:
+  pull_request:
+    paths: ['.github/workflows/server.yml', 'scripts/build-server.shs']
   push:
     branches: [main]
   schedule:
@@ -30,22 +32,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ormastes/simple
-          ref: release/1.0.0
+          # Move this together with the compiler tag below. Older libraries cannot reopen the books.
+          ref: e70a63ab27cf47d1a1c6b3853222bafb39082584
           path: _simple
           fetch-depth: 1
           sparse-checkout: src
           persist-credentials: false
 
-      - name: Download and verify the newest compiler
+      - name: Download and verify the compiler
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/sdk"
           cd "$RUNNER_TEMP"
-          for tag in $(gh release list -R ormastes/simple -L 60 --json tagName -q '.[].tagName | select(startswith("rc-1.0.0-rc."))'); do
-            if gh release download "$tag" -R ormastes/simple -p 'simple-bootstrap-*-linux-x86_64.spk*'; then break; fi
-          done
+          gh release download rc-1.0.0-rc.82 -R ormastes/simple -p 'simple-bootstrap-*-linux-x86_64.spk*'
           sha256sum -c simple-bootstrap-*-linux-x86_64.spk.sha256
           tar -xzf simple-bootstrap-*-linux-x86_64.spk -C sdk --strip-components=1
 
