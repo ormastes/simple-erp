@@ -420,9 +420,12 @@ pub fn erp_reconcile_page(v: ErpView, account: i64, form: Dict<text, text>, mess
     var ids: [i64] = []
     for row in open: ids.push(erp_col(row, "line_id"))
     # A ticked line stays listed after a refusal, whatever date was entered.
+    # Bounded: a hand-made form may name thousands of lines.
+    var looked = 0
     for name in form.keys():
         val id = if name.starts_with("l"): name.slice(1, name.len()).to_int() ?? 0 else: 0
-        if id > 0 and not ids.contains(id):
+        if id > 0 and looked < ERP_LEDGER_ROWS and not ids.contains(id):
+            looked = looked + 1
             val still = erp_query(v.store, "SELECT line_id FROM uncleared WHERE line_id = ? AND account = ?", [erp_i(id), erp_i(account)])?
             if still.len() > 0: ids.push(id)
     for id in ids:
