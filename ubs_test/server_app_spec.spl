@@ -14,7 +14,7 @@ use server.store.{ErpStore, ErpCtx, erp_open, erp_set_meta, erp_meta}
 use server.auth.{erp_add_user}
 use server.books.{erp_check_books}
 use server.store.{erp_query}
-use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_backup, erp_daily_backup, erp_client_key, erp_save_failures, erp_verify_pending, erp_verify_copy, erp_backup_file}
+use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_backup, erp_daily_backup, erp_backup_due, erp_client_key, erp_save_failures, erp_verify_pending, erp_verify_copy, erp_backup_file}
 
 fn boot(name: text) -> ErpApp:
     val path = "build/server_app_{name}.db"
@@ -216,6 +216,24 @@ describe "ERP working day":
         file_atomic_write(checked, "!!")
         expect(erp_verify_pending(waiting, checked, erp_verify_copy)).to_equal(true)
         expect(erp_daily_backup(app)).to_contain("stopped twice")
+    it "looks for backup work once a minute, or when a check has ended":
+        var app = boot("due")
+        app.backup_dir = "build/server_app_due"
+        dir_create_all(app.backup_dir)
+        val checked = erp_backup_file(app.backup_dir, app.store.path, "checked")
+        file_delete(checked)
+        expect(erp_backup_due(app)).to_equal(true)
+        app.backup_minute = 9223372036854775807      # never the present minute
+        expect(erp_backup_due(app)).to_equal(true)
+        # The minute may turn between two calls, but not twice.
+        expect(erp_backup_due(app) and erp_backup_due(app)).to_equal(false)
+        val waiting = erp_backup_file(app.backup_dir, app.store.path, "pending")
+        file_atomic_write(waiting, "copy")
+        file_atomic_write(checked, "!")
+        expect(erp_backup_due(app) and erp_backup_due(app)).to_equal(false)
+        file_delete(waiting)
+        expect(erp_backup_due(app) and erp_backup_due(app)).to_equal(true)
+        file_delete(checked)
     it "keeps database details off the page":
         val app = boot("damaged")
         val root = login(app, "root", "correct+horse")

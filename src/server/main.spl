@@ -27,7 +27,7 @@ use std.nogc_async_mut.http_server.handler.{HandlerRegistry}
 use server.store.{ErpStore, ErpCtx, erp_open, erp_own, erp_query, erp_set_meta, erp_t, erp_col, erp_any}
 use server.auth.{erp_add_user, erp_set_password}
 use server.books.{erp_check_books}
-use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_daily_backup, erp_save_failures, erp_verify_pending, erp_backup_file}
+use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_daily_backup, erp_backup_due, erp_save_failures, erp_verify_pending, erp_backup_file}
 
 val ERP_MAX_BODY: i64 = 65536
 
@@ -50,7 +50,7 @@ fn erp_reason(status: i64) -> text:
 
 fn erp_serve_request(req: HttpRequestData, loc: LocationConfig) -> HttpResponseData:
     val app = _erp_app[0]
-    val note = erp_daily_backup(app)
+    val note = if erp_backup_due(app): erp_daily_backup(app) else: ""
     if note != "": print "[erp] {note}"
     var cookie = ""
     var client = req.peer_addr

@@ -29,6 +29,7 @@ class ErpApp:
     login_window: i64
     login_failures: Dict<text, i64>
     healthy_minute: i64
+    backup_minute: i64
 
 struct ErpRequest:
     val method: text
@@ -51,7 +52,7 @@ pub fn erp_app_new(store: ErpStore, secure_cookie: bool, backup_dir: text) -> Er
         val parts = line.split(" ")
         if parts.len() == 1 and line != "": window = line.to_int() ?? 0
         if parts.len() == 2: failures[parts[0]] = parts[1].to_int() ?? 0
-    ErpApp(store: store, secure_cookie: secure_cookie, backup_dir: backup_dir, check_elsewhere: false, login_window: window, login_failures: failures, healthy_minute: 0)
+    ErpApp(store: store, secure_cookie: secure_cookie, backup_dir: backup_dir, check_elsewhere: false, login_window: window, login_failures: failures, healthy_minute: 0, backup_minute: 0)
 
 fn erp_reply(status: i64, kind: text, body: text) -> ErpReply:
     ErpReply(status: status, headers: [("Content-Type", kind), ("Cache-Control", "no-store")], body: body)
@@ -477,8 +478,20 @@ pub fn erp_verify_pending(waiting: text, checked: text, check: fn(text) -> text)
     if not file_atomic_write(checked, "=" + problem): return false
     file_delete(waiting)
 
-# Called on each request: takes in the outcome of a check, and the first
-# request of a new day makes the daily backup.
+# Asked on every request: the daily backup reads the database, and native code
+# never frees what a query used. Once a minute is enough, and at once when a
+# finished check waits to be recorded.
+pub fn erp_backup_due(app0: ErpApp) -> bool:
+    var app = app0
+    val minute = time_now_unix_micros() / 60000000
+    # While a check runs, both files exist.
+    if minute == app.backup_minute and (not file_exists(erp_backup_file(app.backup_dir, app.store.path, "checked")) or
+            file_exists(erp_backup_file(app.backup_dir, app.store.path, "pending"))): return false
+    app.backup_minute = minute
+    true
+
+# Takes in the outcome of a check, and makes the daily backup when a new day
+# has begun.
 pub fn erp_daily_backup(app: ErpApp) -> text:
     val outcome = erp_backup_file(app.backup_dir, app.store.path, "checked")
     if app.check_elsewhere and file_exists(outcome) and not file_exists(erp_backup_file(app.backup_dir, app.store.path, "pending")):
