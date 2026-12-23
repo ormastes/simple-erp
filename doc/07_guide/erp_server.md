@@ -116,7 +116,7 @@ Under Bank, tick the lines that appear on the bank statement (or choose "All up
 to the statement date, except the ticked ones" and tick what is missing on it), enter its date and closing balance. The server accepts
 it only when the previous statement plus these lines give that balance to the
 cent, and otherwise names the difference. The page lists the
-newest 500 open lines; with more, reconcile up to an earlier date first. The last reconciliation can be undone.
+newest 500 open lines up to the chosen date. The last reconciliation can be undone.
 Bank charges and interest are entered in the Journal first. Reconciling changes
 no ledger entry, so it also works in a closed period. A new company starts from zero: reconcile the
 opening balance entry with the first statement. Cash works the same way.

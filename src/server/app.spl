@@ -467,13 +467,6 @@ pub fn erp_verify_pending(waiting: text, checked: text, check: fn(text) -> text)
     if tries != "!!":
         if not file_atomic_write(checked, if tries == "!": "!!" else: "!"): return false
         problem = check(target)
-        # The child of a server that crashed still holds the copy: wait for it.
-        if problem.contains("is in use by a running erp-server"):
-            if tries == "":
-                file_delete(checked)
-            else:
-                file_atomic_write(checked, tries)
-            return false
     if not file_atomic_write(checked, "=" + problem): return false
     file_delete(waiting)
 

@@ -96,8 +96,16 @@ fn erp_cmd_passwd(store: ErpStore, args: [text]) -> Result<text, text>:
 
 # Reads a backup in a process of its own. "" = it opens and ties out.
 fn erp_check_copy(target: text) -> text:
-    val ran = process_run_bounded("/proc/self/exe", ["check", "--db", target], 300000, 65536)
-    if ran.2 == 0: "" else: "{target}: {ran.0.trim()} {ran.1.trim()} (exit {ran.2})"
+    var problem = ""
+    # A check left over from a crashed server may still hold the copy: wait for
+    # it up to five minutes. A lock that never comes free is a failure.
+    for attempt in 0..60:
+        val ran = process_run_bounded("/proc/self/exe", ["check", "--db", target], 300000, 65536)
+        if ran.2 == 0: return ""
+        problem = "{target}: {ran.0.trim()} {ran.1.trim()} (exit {ran.2})"
+        if not problem.contains("is in use by a running erp-server"): return problem
+        thread_sleep(5000)
+    problem
 
 fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text>:
     val listen = erp_opt(args, "--listen", "127.0.0.1:8080")

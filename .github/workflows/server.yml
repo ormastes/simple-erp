@@ -146,5 +146,6 @@ jobs:
           ./erp-server check --db held.db 9> handed &
           held=$!
           timeout 20 cat handed
+          sleep 1
           kill -0 "$held"      # closed by the check, not by its exit
           kill -9 "$held"

@@ -28,8 +28,6 @@ fn boot(name: text) -> ErpApp:
     erp_add_user(s, ctx, "amy", "sales", "battery staple").unwrap()
     erp_app_new(s, false, "build/server_app_backups")
 
-fn held_check(target: text) -> text: "{target} is in use by a running erp-server"
-
 fn broken_check(target: text) -> text:
     "disk on fire"
 
@@ -213,12 +211,6 @@ describe "ERP working day":
         erp_verify_pending(waiting, checked, broken_check)
         expect(erp_daily_backup(app)).to_contain("ERROR")
         expect(erp_meta(app.store, "backup_error")).to_contain("disk on fire")
-        # a crashed server's child still holds the copy: try again later
-        erp_backup(app).unwrap()
-        expect(erp_verify_pending(waiting, checked, held_check)).to_equal(false)
-        expect(erp_daily_backup(app)).to_equal("")
-        expect(erp_verify_pending(waiting, checked, erp_verify_copy)).to_equal(true)
-        expect(erp_daily_backup(app)).to_equal("backup checked")
         # two attempts that never ended are a failure, not a reason to go on
         erp_backup(app).unwrap()
         file_atomic_write(checked, "!!")
@@ -237,6 +229,8 @@ describe "ERP working day":
         expect(no.status).to_equal(422)
         expect(no.body).to_contain("difference of -0.50")
         expect(no.body).to_contain(" checked")
+        expect(get(app, root, "/reconcile", "account=105&day=2026-01-20").body).to_contain("name=\"l{line}\"")
+        expect(get(app, root, "/reconcile", "account=105&day=2026-01-19").body.contains("name=\"l{line}\"")).to_equal(false)
         val no2 = send(app, root, "/reconcile", "r1b", "account=105&day=2026-01-31&balance=27.00&through=1").body
         expect(no2.index_of("value=\"1\">All up to").unwrap() < no2.index_of("value=\"0\">The ticked").unwrap()).to_equal(true)
         expect(send(app, root, "/reconcile", "r2", "account=105&day=2026-01-31&balance=27.50&l{line}=1&through=0").status).to_equal(303)
