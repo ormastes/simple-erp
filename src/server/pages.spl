@@ -417,8 +417,15 @@ pub fn erp_reconcile_page(v: ErpView, account: i64, form: Dict<text, text>, mess
         sql = "SELECT u.line_id AS line_id FROM uncleared u JOIN lines l ON l.id = u.line_id WHERE u.account = ? AND l.day <= ? ORDER BY u.line_id DESC LIMIT {ERP_LEDGER_ROWS}"
         keys.push(erp_t(upto))
     val open = erp_query(v.store, sql, keys)?
-    for row in open:
-        val id = erp_col(row, "line_id")
+    var ids: [i64] = []
+    for row in open: ids.push(erp_col(row, "line_id"))
+    # A ticked line stays listed after a refusal, whatever date was entered.
+    for name in form.keys():
+        val id = if name.starts_with("l"): name.slice(1, name.len()).to_int() ?? 0 else: 0
+        if id > 0 and not ids.contains(id):
+            val still = erp_query(v.store, "SELECT line_id FROM uncleared WHERE line_id = ? AND account = ?", [erp_i(id), erp_i(account)])?
+            if still.len() > 0: ids.push(id)
+    for id in ids:
         val ln = erp_one(v.store, "SELECT entry_id, day, amount FROM lines WHERE id = ?", [erp_i(id)], "ledger line {id}")?
         val memo = erp_txt(erp_one(v.store, "SELECT memo FROM entries WHERE id = ?", [erp_i(erp_col(ln, "entry_id"))], "entry")?, "memo")
         val tick = "<input type=\"checkbox\" name=\"l{id}\" value=\"1\" aria-label=\"" + erp_e(memo) + "\"" + (if form.contains_key("l{id}"): " checked" else: "") + ">"
