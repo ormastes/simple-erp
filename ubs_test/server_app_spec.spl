@@ -227,8 +227,12 @@ describe "ERP working day":
         expect(erp_backup_due(app)).to_equal(true)
         # The minute may turn between two calls, but not twice.
         expect(erp_backup_due(app) and erp_backup_due(app)).to_equal(false)
-        file_atomic_write(checked, "=")
-        expect(erp_backup_due(app)).to_equal(true)
+        val waiting = erp_backup_file(app.backup_dir, app.store.path, "pending")
+        file_atomic_write(waiting, "copy")
+        file_atomic_write(checked, "!")
+        expect(erp_backup_due(app) and erp_backup_due(app)).to_equal(false)
+        file_delete(waiting)
+        expect(erp_backup_due(app) and erp_backup_due(app)).to_equal(true)
         file_delete(checked)
     it "keeps database details off the page":
         val app = boot("damaged")

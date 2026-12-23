@@ -484,7 +484,9 @@ pub fn erp_verify_pending(waiting: text, checked: text, check: fn(text) -> text)
 pub fn erp_backup_due(app0: ErpApp) -> bool:
     var app = app0
     val minute = time_now_unix_micros() / 60000000
-    if minute == app.backup_minute and not file_exists(erp_backup_file(app.backup_dir, app.store.path, "checked")): return false
+    # While a check runs, both files exist.
+    if minute == app.backup_minute and (not file_exists(erp_backup_file(app.backup_dir, app.store.path, "checked")) or
+            file_exists(erp_backup_file(app.backup_dir, app.store.path, "pending"))): return false
     app.backup_minute = minute
     true
 
