@@ -21,7 +21,7 @@ use std.nogc_sync_mut.io.process_ops.{process_run_bounded, process_runtime_is_ao
 use std.nogc_sync_mut.sffi.fs.{fd_close}
 use std.nogc_sync_mut.time_prim.{thread_sleep}
 use std.nogc_async_mut.http_server.server.{HttpServer}
-use std.nogc_async_mut.http_server.error.{error_message}
+use std.nogc_async_mut.http_server.error.{HttpServerError}
 use std.nogc_async_mut.http_server.types.{LocationConfig, HttpRequestData, HttpResponseData, default_server_config, default_location_config, default_response_data}
 use std.nogc_async_mut.http_server.handler.{HandlerRegistry}
 use server.store.{ErpStore, ErpCtx, erp_open, erp_own, erp_query, erp_set_meta, erp_t, erp_col, erp_any}
@@ -108,6 +108,14 @@ fn erp_check_copy(target: text) -> text:
         thread_sleep(5000)
     problem
 
+# Native code prints an enum as a number, and the library's own text is private.
+fn erp_start_error(e: HttpServerError) -> text:
+    match e:
+        HttpServerError.BindFailed(why): why
+        HttpServerError.ConfigError(why): why
+        HttpServerError.Internal(why): why
+        _: "the listener could not start"
+
 fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text>:
     val listen = erp_opt(args, "--listen", "127.0.0.1:8080")
     val https = args.contains("--behind-https")
@@ -165,7 +173,7 @@ fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text
             server.stop()
             val _ = erp_save_failures(_erp_app[0])
             Err("memory limit of {limit_kb / 1024} MB reached; restart me")
-        Err(e): Err("cannot start on {listen}: {error_message(e)}")
+        Err(e): Err("cannot start on {listen}: {erp_start_error(e)}")
 
 fn main():
     val args = get_cli_args()

@@ -216,6 +216,15 @@ describe "ERP working day":
         file_atomic_write(checked, "!!")
         expect(erp_verify_pending(waiting, checked, erp_verify_copy)).to_equal(true)
         expect(erp_daily_backup(app)).to_contain("stopped twice")
+    it "keeps database details off the page":
+        val app = boot("damaged")
+        val root = login(app, "root", "correct+horse")
+        setup(app, root)
+        file_atomic_write(app.store.path, "not a database")
+        val no = send(app, root, "/parties", "p9", "kind=customer&name=Late")
+        expect(no.status).to_equal(422)
+        expect(no.body).to_contain("Tell your administrator")
+        expect(no.body.contains("BEGIN")).to_equal(false)
     it "reconciles the bank from its page and keeps the ticks when refused":
         val app = boot("bank")
         val root = login(app, "root", "correct+horse")

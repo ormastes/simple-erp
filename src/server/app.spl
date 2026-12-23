@@ -138,7 +138,7 @@ pub fn erp_handle(app: ErpApp, req: ErpRequest) -> ErpReply:
         if erp_is_books(req.path) and not erp_allowed(who.role, "books.read"): return erp_denied(view)
         return match erp_get(view, req.path, form, ""):
             Ok(html): erp_html(200, html)
-            Err(e): erp_html(404, erp_page(view, "Not available", erp_error_box(e)))
+            Err(e): erp_html(404, erp_page(view, "Not available", erp_error_box(erp_told(e))))
     if not constant_time_compare(erp_f(form, "csrf"), who.csrf):
         return erp_html(403, erp_page(view, "Form expired", erp_error_box("This form has expired. Go back, reload the page and try again.")))
     if req.path == "/logout":
@@ -160,12 +160,19 @@ pub fn erp_handle(app: ErpApp, req: ErpRequest) -> ErpReply:
     if req.path == "/password" and erp_failures(app, client) >= ERP_LOGIN_FAILURES: return erp_html(429, erp_page(view, "Not saved", erp_error_box("Too many wrong passwords; try again in 15 minutes.")))
     match erp_write(app, ctx, who, req.path, form):
         Ok(next): erp_go(next)
-        Err(message):
+        Err(e):
             if req.path == "/password": erp_count_failure(app, client)
+            val message = erp_told(e)
             # Show the page the form came from, with the reason. Nothing was saved.
             match erp_get(view, erp_form_page(req.path), form, message):
                 Ok(html): erp_html(422, html)
                 Err(_): erp_html(422, erp_page(view, "Not saved", erp_error_box(message)))
+
+# What a user is told: database errors name files and SQL, so they go to the log.
+fn erp_told(e: text) -> text:
+    if not e.starts_with("database"): return e
+    print "[erp] {e}"
+    "The database could not do this. Tell your administrator."
 
 fn erp_do_login(app0: ErpApp, req: ErpRequest, form: Dict<text, text>) -> ErpReply:
     var app = app0
@@ -216,7 +223,7 @@ fn erp_export(store: ErpStore, name: text, form: Dict<text, text>) -> ErpReply:
     val to_day = if erp_day_ok(erp_f(form, "to")): erp_f(form, "to") else: "9999-12-31"
     match erp_csv(store, name, to_day):
         Ok(body): ErpReply(status: 200, headers: [("Content-Type", "text/csv; charset=utf-8"), ("Content-Disposition", "attachment; filename=\"" + name + "\""), ("Cache-Control", "no-store")], body: body)
-        Err(e): erp_reply(404, "text/plain", e + "\n")
+        Err(e): erp_reply(404, "text/plain", erp_told(e) + "\n")
 
 # The start of a period; `usual` when none was given or it is after the end.
 fn erp_from(form: Dict<text, text>, to_day: text, usual: text) -> text:
