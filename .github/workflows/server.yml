@@ -1,10 +1,10 @@
 name: Server
 
 # The native build of the ERP server takes about an hour, so it runs after a
-# merge, weekly, and on pull requests that change the build itself.
+# merge, weekly, and on pull requests that change the server or its build.
 on:
   pull_request:
-    paths: ['.github/workflows/server.yml', 'scripts/build-server.shs']
+    paths: ['.github/workflows/server.yml', 'scripts/build-server.shs', 'src/server/**']
   push:
     branches: [main]
   schedule:
@@ -66,7 +66,84 @@ jobs:
           curl -fsS http://127.0.0.1:8099/healthz
           curl -fsS http://127.0.0.1:8099/login | grep -q '<form'
           curl -fsS -c jar -o /dev/null -d 'name=admin&password=ci-only-password' http://127.0.0.1:8099/login
-          for page in / "/docs?kind=sale" /reports /journal /settings; do
+          for page in / "/docs?kind=sale" /reports /journal /reconcile "/ledger?account=105" /settings; do
             curl -fsS -b jar "http://127.0.0.1:8099$page" | grep -q 'name="csrf"\|<table'
           done
           kill %1
+
+      - name: Buy, invoice, get paid, crash, reconcile, back up
+        env:
+          ERP_PASSWORD: ci-only-password
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          url=http://127.0.0.1:8098
+          serve() {
+            ./erp-server serve --db shop.db --listen 127.0.0.1:8098 >> shop.log 2>&1 &
+            server=$!
+            for _ in $(seq 60); do curl -fsS -o /dev/null "$url/healthz" 2>/dev/null && return; sleep 1; done
+            cat shop.log; return 1
+          }
+          page() { curl -fsS -b jar2 "$url$1" > page.html; }
+          expect() { grep -qF -- "$1" page.html || { echo "page lacks: $1"; cat page.html shop.log; exit 1; }; }
+          n=0
+          # post PATH FIELDS: every accepted form answers 303.
+          post() {
+            page /
+            csrf=$(sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' page.html | head -n 1)
+            n=$((n + 1))
+            code=$(curl -sS -b jar2 -o page.html -w '%{http_code}' -d "csrf=$csrf&key=ci$n&$2" "$url$1")
+            [ "$code" = 303 ] || { echo "$1 answered $code"; cat page.html shop.log; exit 1; }
+          }
+          ./erp-server init --db shop.db --company Shop
+          serve
+          curl -fsS -c jar2 -o /dev/null -d "name=admin&password=$ERP_PASSWORD" "$url/login"
+          post /parties 'kind=customer&name=Acme'
+          post /parties 'kind=supplier&name=Mill'
+          post /items 'sku=BOLT&name=Bolt&price=2.50&tax=10&stocked=1&reorder=5'
+          post /doc/new 'kind=purchase&party=2&reference=77&day=2026-01-05&due=2026-02-05&item1=1&qty1=100&price1=1.00&tax1=0&descr2=Laptop&qty2=1&price2=900&account2=150'
+          post /doc/new 'kind=sale&party=1&day=2026-01-10&due=2026-02-10&item1=1&qty1=40'
+          post /pay 'doc=2&day=2026-01-20&amount=110.00&account=105'
+
+          # An acknowledged payment is on disk: nothing may be lost here.
+          kill -9 "$server"; wait "$server" || true
+          serve
+          page '/doc?id=2'; expect 'Status paid'
+          page '/ledger?account=105&from=2026-01-01&to=2026-01-31'; expect '110.00'
+          page '/ledger?account=150&from=2026-01-01&to=2026-01-31'; expect '900.00'
+          post /reconcile 'account=105&day=2026-01-31&balance=110.00&through=1'
+          page /reconcile; expect 'Reconciled through 2026-01-31 at 110.00'
+
+          # The day's own backup, made by the first request, is checked by a
+          # second process.
+          today=$(date -u +%F)
+          for _ in $(seq 60); do
+            page /settings
+            grep -qF "Last successful backup: $today" page.html && break
+            sleep 1
+          done
+          expect "Last successful backup: $today"
+          page '/settings?check=1'; expect 'All entries balance'
+          kill "$server"; wait "$server" || true
+          ./erp-server check --db shop.db
+
+      - name: Upgrade a version 1 company
+        run: |
+          set -eu
+          cp ubs_test/fixtures/erp_v1_company.txt "$RUNNER_TEMP/old.db"
+          "$RUNNER_TEMP/erp-server" check --db "$RUNNER_TEMP/old.db"
+          "$RUNNER_TEMP/erp-server" check --db "$RUNNER_TEMP/old.db"
+          cmp ubs_test/fixtures/erp_v1_company.txt "$RUNNER_TEMP/old.db.before-v2"
+
+      - name: A backup check gives up the server's sockets
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          # The empty pipe holds the check at its first read; descriptor 9
+          # stands for a socket it was handed. cat ends once 9 is closed.
+          mkfifo held.db handed
+          ./erp-server check --db held.db 9> handed &
+          held=$!
+          timeout 20 cat handed
+          kill -0 "$held"      # closed by the check, not by its exit
+          kill -9 "$held"

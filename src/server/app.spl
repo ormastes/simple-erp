@@ -7,13 +7,14 @@
 use server.store.{ErpStore, ErpCtx, erp_i, erp_col, erp_txt, erp_one, erp_set_meta, erp_meta, erp_open, erp_today, erp_begin, erp_finish}
 use server.num.{ERP_MAX_MONEY, ERP_MAX_QTY, erp_parse_decimal, erp_day_ok}
 use server.auth.{ErpSession, erp_allowed, erp_login, erp_logout, erp_session, erp_add_user, erp_set_password, erp_set_active}
-use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_account, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_check_books, erp_credit, erp_edit_item, erp_edit_party}
-use server.pages.{ErpView, erp_css, erp_login_page, erp_page, erp_error_box, erp_home, erp_docs_page, erp_new_doc_page, erp_doc_page, erp_parties_page, erp_statement_page, erp_items_page, erp_credit_note_page, erp_item_page, erp_journal_page, erp_reports_page, erp_ledger_page, erp_settings_page, erp_csv}
+use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_account, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_check_books, erp_credit, erp_edit_item, erp_edit_party, erp_reconcile, erp_unreconcile}
+use server.pages.{ErpView, erp_css, erp_login_page, erp_page, erp_error_box, erp_home, erp_docs_page, erp_new_doc_page, erp_doc_page, erp_parties_page, erp_statement_page, erp_items_page, erp_credit_note_page, erp_item_page, erp_journal_page, erp_reports_page, erp_ledger_page, erp_reconcile_page, erp_settings_page, erp_csv}
 use std.common.crypto.sha256.{sha256_text}
 use std.common.crypto.constant_time.{constant_time_compare}
 use std.nogc_sync_mut.io.crypto_sffi.{random_hex}
 use std.nogc_sync_mut.web_framework.form_parser.{parse_url_encoded_utf8}
-use std.io_runtime.{time_now_unix_micros, file_copy, dir_create_all}
+use std.io_runtime.{time_now_unix_micros, file_copy, dir_create_all, file_exists, file_delete, file_read}
+use std.nogc_sync_mut.io.file_ops.{file_atomic_write}
 
 val ERP_ALL_ROWS: i64 = 9223372036854775807
 val ERP_LOGIN_WINDOW_MICROS: i64 = 900000000   # 15 minutes
@@ -23,6 +24,8 @@ class ErpApp:
     store: ErpStore
     secure_cookie: bool
     backup_dir: text
+    # Backups are read back by another process (see erp_verify_pending).
+    check_elsewhere: bool
     login_window: i64
     login_failures: Dict<text, i64>
     healthy_minute: i64
@@ -48,7 +51,7 @@ pub fn erp_app_new(store: ErpStore, secure_cookie: bool, backup_dir: text) -> Er
         val parts = line.split(" ")
         if parts.len() == 1 and line != "": window = line.to_int() ?? 0
         if parts.len() == 2: failures[parts[0]] = parts[1].to_int() ?? 0
-    ErpApp(store: store, secure_cookie: secure_cookie, backup_dir: backup_dir, login_window: window, login_failures: failures, healthy_minute: 0)
+    ErpApp(store: store, secure_cookie: secure_cookie, backup_dir: backup_dir, check_elsewhere: false, login_window: window, login_failures: failures, healthy_minute: 0)
 
 fn erp_reply(status: i64, kind: text, body: text) -> ErpReply:
     ErpReply(status: status, headers: [("Content-Type", kind), ("Cache-Control", "no-store")], body: body)
@@ -202,7 +205,7 @@ fn erp_denied(view: ErpView) -> ErpReply:
 
 # Pages that show the whole company's figures.
 fn erp_is_books(path: text) -> bool:
-    ["/journal", "/reports", "/ledger"].contains(path)
+    ["/journal", "/reports", "/ledger", "/reconcile"].contains(path)
 
 fn erp_doc_kind(store: ErpStore, doc: i64) -> text:
     match erp_one(store, "SELECT kind FROM docs WHERE id = ?", [erp_i(doc)], "document"):
@@ -214,6 +217,11 @@ fn erp_export(store: ErpStore, name: text, form: Dict<text, text>) -> ErpReply:
     match erp_csv(store, name, to_day):
         Ok(body): ErpReply(status: 200, headers: [("Content-Type", "text/csv; charset=utf-8"), ("Content-Disposition", "attachment; filename=\"" + name + "\""), ("Cache-Control", "no-store")], body: body)
         Err(e): erp_reply(404, "text/plain", e + "\n")
+
+# The start of a period; `usual` when none was given or it is after the end.
+fn erp_from(form: Dict<text, text>, to_day: text, usual: text) -> text:
+    val given = erp_f(form, "from")
+    if erp_day_ok(given) and given <= to_day: given else: usual
 
 fn erp_get(v: ErpView, path: text, form: Dict<text, text>, message: text) -> Result<text, text>:
     val before = if erp_fi(form, "before") > 0: erp_fi(form, "before") else: ERP_ALL_ROWS
@@ -229,12 +237,15 @@ fn erp_get(v: ErpView, path: text, form: Dict<text, text>, message: text) -> Res
         "/item": erp_item_page(v, erp_fi(form, "id"))
         "/journal": erp_journal_page(v, before, message)
         "/reports":
-            val today = erp_today(v.store)
-            val from_day = if erp_day_ok(erp_f(form, "from")): erp_f(form, "from") else: today.slice(0, 5) + "01-01"
-            val to_day = if erp_day_ok(erp_f(form, "to")): erp_f(form, "to") else: today
+            val to_day = if erp_day_ok(erp_f(form, "to")): erp_f(form, "to") else: erp_today(v.store)
+            val from_day = erp_from(form, to_day, to_day.slice(0, 5) + "01-01")
             erp_reports_page(v, from_day, to_day, message)
-        "/ledger": erp_ledger_page(v, erp_fi(form, "account"))
-        "/settings": erp_settings_page(v, message)
+        "/ledger":
+            val to_day = if erp_day_ok(erp_f(form, "to")): erp_f(form, "to") else: erp_today(v.store)
+            val from_day = erp_from(form, to_day, to_day.slice(0, 8) + "01")
+            erp_ledger_page(v, erp_fi(form, "account"), from_day, to_day)
+        "/reconcile": erp_reconcile_page(v, if erp_fi(form, "account") > 0: erp_fi(form, "account") else: 105, form, message)
+        "/settings": erp_settings_page(v, erp_f(form, "check") == "1", message)
         _: Err("page not found")
 
 fn erp_form_page(path: text) -> text:
@@ -243,6 +254,7 @@ fn erp_form_page(path: text) -> text:
         "/stock/count" | "/items/edit": "/items"
         "/parties/edit": "/parties"
         "/accounts": "/journal"
+        "/reconcile/undo": "/reconcile"
         "/close": "/reports"
         "/users" | "/users/active" | "/users/password" | "/password" | "/backup": "/settings"
         _: path
@@ -267,6 +279,7 @@ fn erp_action_of(path: text, form: Dict<text, text>) -> text:
         "/journal": "journal.post"
         "/accounts": "account.add"
         "/close": "period.close"
+        "/reconcile" | "/reconcile/undo": "bank.reconcile"
         "/users": "user.add"
         "/users/active": "user.active"
         "/password": "own.password"
@@ -320,6 +333,17 @@ fn erp_write(app: ErpApp, ctx: ErpCtx, who: ErpSession, path: text, form: Dict<t
         "/accounts":
             val _ = erp_add_account(s, ctx, erp_fi(form, "id"), erp_f(form, "name"), erp_f(form, "kind"))?
             Ok("/journal")
+        "/reconcile":
+            if erp_f(form, "balance").trim() == "": return Err("enter the closing balance of the statement")
+            var picked: [i64] = []
+            for name in form.keys():
+                val id = if name.starts_with("l"): name.slice(1, name.len()).to_int() ?? 0 else: 0
+                if id > 0: picked.push(id)
+            val _ = erp_reconcile(s, ctx, erp_fi(form, "account"), day, erp_fd(form, "balance", 2, ERP_MAX_MONEY)?, picked, erp_f(form, "through") == "1")?
+            Ok("/reconcile?account={erp_fi(form, "account")}")
+        "/reconcile/undo":
+            val _ = erp_unreconcile(s, ctx, erp_fi(form, "account"), erp_fi(form, "statement"))?
+            Ok("/reconcile?account={erp_fi(form, "account")}")
         "/close":
             val _ = erp_close_through(s, ctx, day)?
             Ok("/reports")
@@ -370,7 +394,7 @@ fn erp_form_lines(s: ErpStore, form: Dict<text, text>) -> Result<[ErpDocLine], t
             if erp_f(form, "price{n}").trim() == "" and erp_f(form, "kind") != "purchase": price = erp_col(row, "price")
             if erp_f(form, "tax{n}").trim() == "": tax = erp_col(row, "tax_bps")
         if erp_f(form, "price{n}").trim() == "" and (item == 0 or erp_f(form, "kind") == "purchase"): return Err("line {n} needs a price")
-        lines.push(ErpDocLine(item_id: item, descr: erp_f(form, "descr{n}"), qty: qty, price: price, tax_bps: tax))
+        lines.push(ErpDocLine(item_id: item, descr: erp_f(form, "descr{n}"), qty: qty, price: price, tax_bps: tax, account: erp_fi(form, "account{n}")))
     Ok(lines)
 
 fn erp_form_posts(form: Dict<text, text>) -> Result<[ErpPost], text>:
@@ -390,23 +414,71 @@ fn erp_form_posts(form: Dict<text, text>) -> Result<[ErpPost], text>:
 
 # A consistent copy taken between requests, then opened and checked: a backup
 # that was never read back is not a backup. Returns its path.
+#
+# Checking means loading the whole company again. The server leaves that to
+# another process, so that nobody waits and the memory is given back: the file
+# `pending` names a copy to check, `checked` holds the outcome ("=" and the
+# problem, if any) or one "!" per attempt that was started. Each step can be
+# repeated after a crash.
+pub fn erp_backup_file(dir: text, db: text, name: text) -> text:
+    # The whole path: companies may share a backup directory.
+    dir + "/" + db.replace("/", "_") + "." + name
+
 pub fn erp_backup(app: ErpApp) -> Result<text, text>:
+    if file_exists(erp_backup_file(app.backup_dir, app.store.path, "pending")): return Err("the previous backup is still being checked; try again in a minute")
     match app.store.db.checkpoint():
         Ok(_): pass
         Err(e): return Err("backup failed: {e}")
     val _ = dir_create_all(app.backup_dir)
-    val target = app.backup_dir + "/erp-" + erp_today(app.store) + "-{time_now_unix_micros()}.db"
+    val target = erp_backup_file(app.backup_dir, app.store.path, erp_today(app.store) + "-{time_now_unix_micros()}.db")
     if not file_copy(app.store.path, target): return Err("backup failed: cannot write {target}")
-    val copy = erp_open(target)?
-    val problem = erp_check_books(copy)
-    val _ = copy.db.close()
+    if app.check_elsewhere:
+        if not file_atomic_write(erp_backup_file(app.backup_dir, app.store.path, "pending"), target): return Err("backup failed: cannot write to {app.backup_dir}")
+        val _ = erp_set_meta(app.store, "backup_tried", erp_today(app.store))?
+        return Ok(target)
+    val _ = erp_set_meta(app.store, "backup_tried", erp_today(app.store))?
+    val problem = erp_verify_copy(target)
+    val _ = erp_backup_outcome(app, problem)
     if problem != "": return Err("backup {target} failed verification: {problem}")
-    val _ = erp_set_meta(app.store, "last_backup", erp_today(app.store))?
-    val _ = erp_set_meta(app.store, "backup_error", "")?
     Ok(target)
 
-# Called on each request: the first one of a new day takes the daily backup.
+pub fn erp_verify_copy(target: text) -> text:
+    match erp_open(target):
+        Ok(copy):
+            val problem = erp_check_books(copy)
+            val _ = copy.db.close()
+            problem
+        Err(e): e
+
+fn erp_backup_outcome(app: ErpApp, problem: text) -> text:
+    val today = erp_meta(app.store, "backup_tried")    # the copy may be from before midnight
+    if problem == "":
+        val _ = erp_set_meta(app.store, "last_backup", today)
+    val _ = erp_set_meta(app.store, "backup_error", if problem == "": "" else: "{today}: {problem}")
+    if problem == "": "backup checked" else: "ERROR backup failed verification: {problem}"
+
+# Main thread, native server only: has `check` run on a waiting copy. It uses
+# files alone, never the application, which belongs to the worker.
+pub fn erp_verify_pending(waiting: text, checked: text, check: fn(text) -> text) -> bool:
+    if not file_exists(waiting): return false
+    val target = file_read(waiting)
+    val tries = if file_exists(checked): file_read(checked) else: ""
+    var problem = "{target}: the server stopped twice while checking it"
+    if tries != "!!":
+        if not file_atomic_write(checked, if tries == "!": "!!" else: "!"): return false
+        problem = check(target)
+    if not file_atomic_write(checked, "=" + problem): return false
+    file_delete(waiting)
+
+# Called on each request: takes in the outcome of a check, and the first
+# request of a new day makes the daily backup.
 pub fn erp_daily_backup(app: ErpApp) -> text:
+    val outcome = erp_backup_file(app.backup_dir, app.store.path, "checked")
+    if app.check_elsewhere and file_exists(outcome) and not file_exists(erp_backup_file(app.backup_dir, app.store.path, "pending")):
+        val found = file_read(outcome)
+        val note = erp_backup_outcome(app, if found.starts_with("="): found.slice(1, found.len()) else: "the check left no result")
+        val _ = file_delete(outcome)
+        return note
     val today = erp_today(app.store)
     if erp_meta(app.store, "last_backup") == today or erp_meta(app.store, "backup_tried") == today: return ""
     match erp_backup(app):
@@ -414,6 +486,9 @@ pub fn erp_daily_backup(app: ErpApp) -> text:
         Err(e):
             # Shown on every user's Home page until a backup succeeds. Not
             # retried on each request; tomorrow or "Back up now" will.
-            val _ = erp_set_meta(app.store, "backup_tried", today)
+            # A check still running at midnight only delays the new day's copy.
+            if not file_exists(erp_backup_file(app.backup_dir, app.store.path, "pending")):
+                val _ = erp_set_meta(app.store, "backup_tried", today)
+            if erp_meta(app.store, "backup_error") == "{today}: {e}": return ""
             val _ = erp_set_meta(app.store, "backup_error", "{today}: {e}")
             "ERROR {e}"

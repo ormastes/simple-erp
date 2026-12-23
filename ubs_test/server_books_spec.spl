@@ -8,10 +8,10 @@ would make the ledger disagree with the invoices or the shelf.
 """
 
 use std.spec
-use std.io_runtime.{dir_create_all, file_delete}
+use std.io_runtime.{dir_create_all, file_delete, file_copy, file_read}
 use server.store.{erp_day_in, ErpStore, ErpCtx, erp_open, erp_query, erp_exec, erp_i, erp_t, erp_col, erp_txt, erp_audit_check}
 use server.num.{erp_parse_decimal, erp_money, erp_qty, erp_mul_div, erp_day_ok}
-use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_credit, erp_balances, erp_check_books}
+use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_credit, erp_balances, erp_check_books, erp_reconcile, erp_unreconcile, erp_last_statement}
 
 fn ctx(key: text) -> ErpCtx:
     ErpCtx(user_id: 1, role: "admin", key: key)
@@ -43,7 +43,18 @@ fn trading(name: text) -> ErpStore:
     s
 
 fn ln(item: i64, qty: i64, price: i64) -> ErpDocLine:
-    ErpDocLine(item_id: item, descr: "", qty: qty, price: price, tax_bps: if item == 1: 1000 else: 0)
+    ErpDocLine(item_id: item, descr: "", qty: qty, price: price, tax_bps: if item == 1: 1000 else: 0, account: 0)
+
+fn service(descr: text, price: i64, account: i64) -> ErpDocLine:
+    ErpDocLine(item_id: 0, descr: descr, qty: 1000, price: price, tax_bps: 0, account: account)
+
+fn old_company(name: text) -> ErpStore:
+    val path = "build/server_books_{name}.db"
+    dir_create_all("build")
+    for suffix in [".wal", ".commit.lock"]:
+        file_delete(path + suffix)
+    expect(file_copy("ubs_test/fixtures/erp_v1_company.txt", path)).to_equal(true)
+    erp_open(path).unwrap()
 
 fn buy(s: ErpStore, bill: text, qty: i64, price: i64) -> Result<i64, text>:
     erp_add_doc(s, ctx(""), "purchase", 2, bill, "2026-01-05", "2026-02-05", [ln(1, qty, price)])
@@ -206,3 +217,64 @@ describe "ERP controls":
         expect(erp_audit_check(s)).to_equal("")
         erp_exec(s, "UPDATE audit SET detail = ? WHERE id = 2", [erp_t("nobody")]).unwrap()
         expect(erp_audit_check(s)).to_contain("audit row 2")
+
+describe "ERP upgrade, bill accounts and bank reconciliation":
+    # The fixture is a company file written by the released version 1 server.
+    it "upgrades a version 1 company once and keeps every figure":
+        val s = old_company("upgrade")
+        expect(erp_check_books(s)).to_equal("")
+        expect(balance(s, 105)).to_equal(51000)
+        expect(balance(s, 110)).to_equal(5000)
+        expect(balance(s, 200)).to_equal(-6200)
+        expect(balance(s, 510)).to_equal(1200)
+        s.db.close()
+        val again = erp_open("build/server_books_upgrade.db").unwrap()
+        # credit the freight line, which has no account from before
+        erp_credit(again, ctx(""), 2, 1000, false, "2026-02-01", 0, "refund").unwrap()
+        expect(balance(again, 510)).to_equal(0)
+        expect(file_read("build/server_books_upgrade.db.before-v2")).to_equal(file_read("ubs_test/fixtures/erp_v1_company.txt"))
+        expect(erp_check_books(again)).to_equal("")
+    it "posts each bill line to its own account and credits it there":
+        val s = trading("accounts")
+        val lines = [service("Laptop", 90000, 150), service("Paper", 1000, 0), ln(1, 1000, 100)]
+        erp_add_doc(s, ctx(""), "purchase", 2, "B-9", "2026-01-05", "2026-02-05", lines).unwrap()
+        expect(balance(s, 150)).to_equal(90000)
+        expect(balance(s, 510)).to_equal(1000)
+        expect(balance(s, 120)).to_equal(100)
+        erp_credit(s, ctx(""), 1, 1000, false, "2026-01-06", 0, "returned").unwrap()
+        expect(balance(s, 150)).to_equal(0)
+        for account in [100, 105, 110, 120, 130, 200, 400, 7777]:
+            expect(erp_add_doc(s, ctx(""), "purchase", 2, "B-10", "2026-01-05", "2026-02-05", [service("x", 100, account)]).is_err()).to_equal(true)
+        expect(erp_check_books(s)).to_equal("")
+    it "reconciles only what explains the statement, and can take it back":
+        val s = old_company("bank")
+        val bank = erp_query(s, "SELECT line_id FROM uncleared WHERE account = 105 ORDER BY line_id", []).unwrap()
+        expect(bank.len()).to_equal(3)
+        val got = erp_col(bank[0], "line_id")
+        val paid = erp_col(bank[1], "line_id")
+        val capital = erp_col(bank[2], "line_id")
+        expect(err_of(erp_reconcile(s, ctx(""), 105, "2026-01-20", 56001, [got, capital], false))).to_contain("difference of 0.01")
+        expect(err_of(erp_reconcile(s, ctx(""), 105, "2026-01-20", 51000, [got, paid, capital], false))).to_contain("after the statement")
+        expect(err_of(erp_reconcile(s, ctx(""), 510, "2026-01-20", 0, [], true))).to_contain("only Cash and Bank")
+        erp_reconcile(s, ctx("r"), 105, "2026-01-20", 56000, [got, capital], false).unwrap()
+        erp_reconcile(s, ctx("r"), 105, "2026-01-20", 56000, [got, capital], false).unwrap()
+        expect(erp_check_books(s)).to_equal("")
+        expect(err_of(erp_reconcile(s, ctx(""), 105, "2026-01-20", 56000, [], false))).to_contain("already reconciled")
+        expect(err_of(erp_reconcile(s, ctx(""), 105, "2026-01-31", 56000, [got], false))).to_contain("already reconciled")
+        erp_reconcile(s, ctx(""), 105, "2026-01-31", 51000, [], true).unwrap()
+        expect(erp_last_statement(s, 105).unwrap().balance).to_equal(51000)
+        val last = erp_last_statement(s, 105).unwrap()
+        expect(err_of(erp_unreconcile(s, ctx(""), 105, last.id - 1))).to_contain("reload the page")
+        erp_unreconcile(s, ctx(""), 105, last.id).unwrap()
+        # everything but the outstanding payment
+        erp_reconcile(s, ctx(""), 105, "2026-01-31", 56000, [paid], true).unwrap()
+        erp_unreconcile(s, ctx(""), 105, erp_last_statement(s, 105).unwrap().id).unwrap()
+        expect(erp_last_statement(s, 105).unwrap().day).to_equal("2026-01-20")
+        expect(erp_check_books(s)).to_equal("")
+    it "notices a daily total or cleared line that disagrees with the ledger":
+        val s = old_company("tamper")
+        erp_exec(s, "UPDATE day_totals SET amount = amount + 1 WHERE account = 510", []).unwrap()
+        expect(erp_check_books(s)).to_contain("daily total of account 510")
+        erp_exec(s, "UPDATE day_totals SET amount = amount - 1 WHERE account = 510", []).unwrap()
+        erp_exec(s, "DELETE FROM uncleared WHERE account = 105", []).unwrap()
+        expect(erp_check_books(s)).to_contain("account 105 holds")

@@ -9,9 +9,11 @@
 #   every entry sums to zero
 #   account 110 == open sales invoices, 200 == open purchase bills
 #   account 120 == sum of item stock values
+#   day_totals == ledger lines per account
+#   last statement + uncleared lines == cash and bank accounts
 
 use kernel.posting.{cash_account, ar_account, inventory_account, ap_account, tax_payable_account, revenue_account, cogs_account}
-use server.store.{ErpStore, ErpCtx, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_exec, erp_insert, erp_one, erp_sum, erp_meta, erp_set_meta, erp_begin, erp_finish, erp_audit_check, erp_today, erp_day_in, erp_any}
+use server.store.{ErpStore, ErpCtx, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_exec, erp_insert, erp_one, erp_sum, erp_meta, erp_set_meta, erp_begin, erp_finish, erp_audit_check, erp_today, erp_day_in, erp_any, erp_day_total, erp_day_key}
 use server.num.{ERP_MAX_MONEY, ERP_MAX_QTY, erp_money, erp_qty, erp_mul_div, erp_day_ok}
 use std.database.sql.types.{DbRow}
 
@@ -24,14 +26,15 @@ struct ErpPost:
     val account: i64
     val amount: i64
 
-# One line of a sale, quote or purchase. item_id 0 = free-text service line,
-# posted to `account` on purchases.
+# One line of a sale, quote or purchase. item_id 0 = free-text service line.
+# `account` is where a bill line that is not stock goes; 0 = Operating Expense.
 struct ErpDocLine:
     val item_id: i64
     val descr: text
     val qty: i64
     val price: i64
     val tax_bps: i64
+    val account: i64
 
 struct ErpStockTake:
     val qty: i64
@@ -48,6 +51,9 @@ fn erp_day_open(store: ErpStore, day: text) -> Result<i64, text>:
         return Err("the books are closed through {closed}; use a later date")
     Ok(0)
 
+pub fn erp_is_cash(account: i64) -> bool:
+    account == cash_account() or account == ERP_BANK
+
 # The only place that writes to the ledger.
 fn erp_post(store: ErpStore, ctx: ErpCtx, day: text, memo: text, source: text, ref_id: i64, posts: [ErpPost]) -> Result<i64, text>:
     val _ = erp_day_open(store, day)?
@@ -60,8 +66,11 @@ fn erp_post(store: ErpStore, ctx: ErpCtx, day: text, memo: text, source: text, r
         [erp_t(day), erp_t(memo), erp_t(source), erp_i(ref_id), erp_i(ctx.user_id)])?
     for p in posts:
         if p.amount != 0:
-            val _ = erp_insert(store, "INSERT INTO lines (entry_id, day, account, amount) VALUES (?, ?, ?, ?)",
+            val line = erp_insert(store, "INSERT INTO lines (entry_id, day, account, amount) VALUES (?, ?, ?, ?)",
                 [erp_i(entry), erp_t(day), erp_i(p.account), erp_i(p.amount)])?
+            val _ = erp_day_total(store, day, p.account, p.amount)?
+            if erp_is_cash(p.account):
+                val _ = erp_exec(store, "INSERT INTO uncleared (line_id, account) VALUES (?, ?)", [erp_i(line), erp_i(p.account)])?
     Ok(entry)
 
 fn erp_reversal(store: ErpStore, entry: i64) -> Result<[ErpPost], text>:
@@ -274,6 +283,7 @@ fn erp_do_doc(store: ErpStore, ctx: ErpCtx, kind: text, party_id: i64, reference
     var tax = 0
     var cogs = 0
     var stock_in = 0
+    var spent: [ErpPost] = []
     for ln in lines:
         if ln.qty <= 0 or ln.qty > ERP_MAX_QTY: return Err("quantity must be greater than zero")
         if ln.price < 0 or ln.price > ERP_MAX_MONEY: return Err("price is out of range")
@@ -293,11 +303,13 @@ fn erp_do_doc(store: ErpStore, ctx: ErpCtx, kind: text, party_id: i64, reference
                 elif kind == "purchase":
                     cost = erp_move(store, ln.item_id, day, ln.qty, amount, "purchase", doc)?
                     stock_in = stock_in + cost
+        val account = erp_line_account(store, kind, ln.account)?
+        if kind == "purchase": spent.push(ErpPost(account: account, amount: amount - cost))
         if descr == "": return Err("each line needs an item or a description")
         subtotal = subtotal + amount
         tax = tax + line_tax
-        val _ = erp_insert(store, "INSERT INTO doc_lines (doc_id, item_id, descr, qty, price, tax_bps, amount, tax, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [erp_i(doc), erp_i(ln.item_id), erp_t(descr), erp_i(ln.qty), erp_i(ln.price), erp_i(ln.tax_bps), erp_i(amount), erp_i(line_tax), erp_i(cost)])?
+        val _ = erp_insert(store, "INSERT INTO doc_lines (doc_id, item_id, descr, qty, price, tax_bps, amount, tax, cost, account) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [erp_i(doc), erp_i(ln.item_id), erp_t(descr), erp_i(ln.qty), erp_i(ln.price), erp_i(ln.tax_bps), erp_i(amount), erp_i(line_tax), erp_i(cost), erp_i(account)])?
     val total = subtotal + tax
     if total == 0 and kind != "quote": return Err("document total is zero")
     var entry = 0
@@ -310,14 +322,24 @@ fn erp_do_doc(store: ErpStore, ctx: ErpCtx, kind: text, party_id: i64, reference
             ErpPost(account: cogs_account(), amount: cogs),
             ErpPost(account: inventory_account(), amount: 0 - cogs)])?
     elif kind == "purchase":
-        entry = erp_post(store, ctx, day, memo, kind, doc, [
-            ErpPost(account: inventory_account(), amount: stock_in),
-            ErpPost(account: 510, amount: subtotal - stock_in),
-            ErpPost(account: ERP_INPUT_TAX, amount: tax),
-            ErpPost(account: ap_account(), amount: 0 - total)])?
+        spent.push(ErpPost(account: inventory_account(), amount: stock_in))
+        spent.push(ErpPost(account: ERP_INPUT_TAX, amount: tax))
+        spent.push(ErpPost(account: ap_account(), amount: 0 - total))
+        entry = erp_post(store, ctx, day, memo, kind, doc, spent)?
     val _ = erp_exec(store, "UPDATE docs SET subtotal = ?, tax = ?, total = ?, entry_id = ? WHERE id = ?",
         [erp_i(subtotal), erp_i(tax), erp_i(total), erp_i(entry), erp_i(doc)])?
     Ok(doc)
+
+# What a bill line that is not stock may be posted to: an expense, or an asset
+# such as equipment, but no account that documents or the bank keep.
+fn erp_line_account(store: ErpStore, kind: text, account: i64) -> Result<i64, text>:
+    if kind != "purchase": return Ok(0)
+    if account == 0: return Ok(510)
+    val row = erp_one(store, "SELECT kind FROM accounts WHERE id = ?", [erp_i(account)], "account {account}")?
+    val sort = erp_txt(row, "kind")
+    val kept = [ar_account(), inventory_account(), ERP_INPUT_TAX].contains(account) or erp_is_cash(account)
+    if kept or (sort != "expense" and sort != "asset"): return Err("a bill line cannot be posted to account {account}")
+    Ok(account)
 
 fn erp_lines_of(store: ErpStore, doc: i64) -> Result<[DbRow], text>:
     erp_query(store, "SELECT id, item_id, descr, qty, price, tax_bps, amount, tax, cost, credited FROM doc_lines WHERE doc_id = ? ORDER BY id", [erp_i(doc)])
@@ -333,7 +355,7 @@ fn erp_do_invoice_quote(store: ErpStore, ctx: ErpCtx, quote: i64, day: text, due
     if erp_txt(doc, "status") != "quote": return Err("{erp_txt(doc, "number")} is already {erp_txt(doc, "status")}")
     var lines: [ErpDocLine] = []
     for row in erp_lines_of(store, quote)?:
-        lines.push(ErpDocLine(item_id: erp_col(row, "item_id"), descr: erp_txt(row, "descr"), qty: erp_col(row, "qty"), price: erp_col(row, "price"), tax_bps: erp_col(row, "tax_bps")))
+        lines.push(ErpDocLine(item_id: erp_col(row, "item_id"), descr: erp_txt(row, "descr"), qty: erp_col(row, "qty"), price: erp_col(row, "price"), tax_bps: erp_col(row, "tax_bps"), account: 0))
     val sale = erp_do_doc(store, ctx, "sale", erp_col(doc, "party_id"), erp_txt(doc, "number"), day, due, lines)?
     val _ = erp_exec(store, "UPDATE docs SET status = ? WHERE id = ?", [erp_t("invoiced"), erp_i(quote)])?
     Ok(sale)
@@ -381,7 +403,7 @@ pub fn erp_pay(store: ErpStore, ctx: ErpCtx, doc: i64, day: text, amount: i64, a
     erp_finish(store, ctx, "payment.post", "doc={doc} amount={erp_money(amount)}", erp_do_pay(store, ctx, doc, day, amount, account))
 
 fn erp_do_pay(store: ErpStore, ctx: ErpCtx, doc: i64, day: text, amount: i64, account: i64) -> Result<i64, text>:
-    if account != cash_account() and account != ERP_BANK: return Err("payments go through Cash or Bank")
+    if not erp_is_cash(account): return Err("payments go through Cash or Bank")
     val row = erp_one(store, "SELECT kind, number, day, total, paid, status FROM docs WHERE id = ?", [erp_i(doc)], "document {doc}")?
     val number = erp_txt(row, "number")
     if erp_txt(row, "status") != "open": return Err("{number} is {erp_txt(row, "status")}; it cannot be paid")
@@ -432,7 +454,7 @@ pub fn erp_credit(store: ErpStore, ctx: ErpCtx, line: i64, qty: i64, goods: bool
 
 fn erp_do_credit(store: ErpStore, ctx: ErpCtx, line: i64, qty: i64, goods: bool, day: text, refund_account: i64, reason: text) -> Result<i64, text>:
     if reason.trim() == "": return Err("a reason is required")
-    val ln = erp_one(store, "SELECT doc_id, item_id, descr, qty, amount, tax, cost, credited FROM doc_lines WHERE id = ?", [erp_i(line)], "document line {line}")?
+    val ln = erp_one(store, "SELECT doc_id, item_id, descr, qty, amount, tax, cost, credited, account FROM doc_lines WHERE id = ?", [erp_i(line)], "document line {line}")?
     val doc = erp_col(ln, "doc_id")
     val row = erp_one(store, "SELECT kind, number, day, total, paid, status FROM docs WHERE id = ?", [erp_i(doc)], "document {doc}")?
     val status = erp_txt(row, "status")
@@ -450,7 +472,7 @@ fn erp_do_credit(store: ErpStore, ctx: ErpCtx, line: i64, qty: i64, goods: bool,
     if total == 0: return Err("this credit is worth nothing")
     val open = erp_col(row, "total") - erp_col(row, "paid")
     val refund = if total > open: total - open else: 0
-    if refund > 0 and refund_account != cash_account() and refund_account != ERP_BANK: return Err("{erp_money(refund)} was already paid; choose the account it is refunded from")
+    if refund > 0 and not erp_is_cash(refund_account): return Err("{erp_money(refund)} was already paid; choose the account it is refunded from")
     val item_id = erp_col(ln, "item_id")
     var stocked = false
     if item_id > 0:
@@ -478,7 +500,9 @@ fn erp_do_credit(store: ErpStore, ctx: ErpCtx, line: i64, qty: i64, goods: bool,
         # adjustment for goods and lower expense for services.
         val moved = if goods: erp_move(store, item_id, day, 0 - qty, 0, "credit", doc)? else: 0
         posts.push(ErpPost(account: inventory_account(), amount: moved))
-        posts.push(ErpPost(account: if stocked: ERP_STOCK_ADJUST else: 510, amount: 0 - net - moved))
+        # Bills from before version 2 have no account on their lines.
+        val expense = if erp_col(ln, "account") == 0: 510 else: erp_col(ln, "account")
+        posts.push(ErpPost(account: if stocked: ERP_STOCK_ADJUST else: expense, amount: 0 - net - moved))
     val entry = erp_post(store, ctx, day, "Credit {number} on {erp_txt(row, "number")}: {erp_qty(qty)} x " + erp_txt(ln, "descr") + ", " + reason, "credit", doc, posts)?
     val _ = erp_insert(store, "INSERT INTO payments (doc_id, day, amount, account, entry_id, voided) VALUES (?, ?, ?, 0, ?, 0)", [erp_i(doc), erp_t(day), erp_i(total), erp_i(entry)])?
     if refund > 0:
@@ -489,6 +513,65 @@ fn erp_do_credit(store: ErpStore, ctx: ErpCtx, line: i64, qty: i64, goods: bool,
     val state = if settled != erp_col(row, "total"): "open" elif partly: "paid" else: "credited"
     val _ = erp_exec(store, "UPDATE docs SET paid = ?, status = ? WHERE id = ?", [erp_i(settled), erp_t(state), erp_i(doc)])?
     Ok(doc)
+
+# --- bank reconciliation ------------------------------------------------------
+
+struct ErpStatement:
+    val id: i64          # 0 = nothing reconciled yet
+    val day: text
+    val balance: i64
+
+pub fn erp_last_statement(store: ErpStore, account: i64) -> Result<ErpStatement, text>:
+    val rows = erp_query(store, "SELECT id, day, balance FROM statements WHERE account = ? ORDER BY id DESC LIMIT 1", [erp_i(account)])?
+    if rows.len() == 0: return Ok(ErpStatement(id: 0, day: "", balance: 0))
+    Ok(ErpStatement(id: erp_col(rows[0], "id"), day: erp_txt(rows[0], "day"), balance: erp_col(rows[0], "balance")))
+
+# Records that the bank's statement up to `day` ends at `balance` and holds
+# the picked ledger lines (`through` = every line up to `day` but those). Refused
+# unless they explain the balance to the cent.
+pub fn erp_reconcile(store: ErpStore, ctx: ErpCtx, account: i64, day: text, balance: i64, picked: [i64], through: bool) -> Result<i64, text>:
+    val seen = erp_begin(store, ctx, "bank.reconcile")?
+    if seen > 0: return Ok(seen)
+    erp_finish(store, ctx, "bank.reconcile", "{account} {day} {erp_money(balance)}", erp_do_reconcile(store, account, day, balance, picked, through))
+
+fn erp_do_reconcile(store: ErpStore, account: i64, day: text, balance: i64, picked: [i64], through: bool) -> Result<i64, text>:
+    if not erp_is_cash(account): return Err("only Cash and Bank can be reconciled")
+    if not erp_day_ok(day) or day > erp_today(store): return Err("the statement date must be a valid date, not in the future")
+    val last = erp_last_statement(store, account)?
+    if last.id > 0 and day <= last.day: return Err("already reconciled through {last.day}")
+    var found = last.balance
+    var lines: [i64] = []
+    for ln in erp_query(store, "SELECT u.line_id AS line_id, l.day AS day, l.amount AS amount FROM uncleared u JOIN lines l ON l.id = u.line_id WHERE u.account = ?", [erp_i(account)])?:
+        val id = erp_col(ln, "line_id")
+        if through == picked.contains(id): continue
+        if erp_txt(ln, "day") > day:
+            if not through: return Err("a picked line is dated {erp_txt(ln, "day")}, after the statement")
+            continue
+        found = found + erp_col(ln, "amount")
+        lines.push(id)
+    if not through and lines.len() != picked.len(): return Err("a picked line is already reconciled; reload the page")
+    if found != balance: return Err("the picked lines give {erp_money(found)}, the statement says {erp_money(balance)}: a difference of {erp_money(balance - found)}")
+    val statement = erp_insert(store, "INSERT INTO statements (account, day, balance) VALUES (?, ?, ?)", [erp_i(account), erp_t(day), erp_i(balance)])?
+    for id in lines:
+        val _ = erp_exec(store, "DELETE FROM uncleared WHERE line_id = ?", [erp_i(id)])?
+        val _ = erp_exec(store, "INSERT INTO cleared (line_id, statement_id) VALUES (?, ?)", [erp_i(id), erp_i(statement)])?
+    Ok(statement)
+
+# Takes back the last reconciliation of an account.
+pub fn erp_unreconcile(store: ErpStore, ctx: ErpCtx, account: i64, statement: i64) -> Result<i64, text>:
+    val seen = erp_begin(store, ctx, "bank.unreconcile")?
+    if seen > 0: return Ok(seen)
+    erp_finish(store, ctx, "bank.unreconcile", "{account}", erp_do_unreconcile(store, account, statement))
+
+fn erp_do_unreconcile(store: ErpStore, account: i64, statement: i64) -> Result<i64, text>:
+    val last = erp_last_statement(store, account)?
+    if last.id == 0: return Err("nothing is reconciled yet")
+    if last.id != statement: return Err("another reconciliation is now the last one; reload the page")
+    for row in erp_query(store, "SELECT line_id FROM cleared WHERE statement_id = ?", [erp_i(last.id)])?:
+        val _ = erp_exec(store, "INSERT INTO uncleared (line_id, account) VALUES (?, ?)", [erp_i(erp_col(row, "line_id")), erp_i(account)])?
+    val _ = erp_exec(store, "DELETE FROM cleared WHERE statement_id = ?", [erp_i(last.id)])?
+    val _ = erp_exec(store, "DELETE FROM statements WHERE id = ?", [erp_i(last.id)])?
+    Ok(last.id)
 
 # --- reports ----------------------------------------------------------------
 
@@ -501,7 +584,7 @@ struct ErpBalance:
 # Balance per account over [from, to], debit positive. from "" = since start.
 pub fn erp_balances(store: ErpStore, from_day: text, to_day: text) -> Result<[ErpBalance], text>:
     var sums: Dict<i64, i64> = {}
-    for row in erp_query(store, "SELECT account, SUM(amount) AS s FROM lines WHERE day >= ? AND day <= ? GROUP BY account", [erp_t(from_day), erp_t(to_day)])?:
+    for row in erp_query(store, "SELECT account, SUM(amount) AS s FROM day_totals WHERE id >= ? AND id < ? GROUP BY account", [erp_i(erp_day_key(from_day)), erp_i(erp_day_key(to_day) + 100000)])?:
         sums[erp_col(row, "account")] = erp_col(row, "s")
     var out: [ErpBalance] = []
     for row in erp_query(store, "SELECT id, name, kind FROM accounts ORDER BY id", [])?:
@@ -525,6 +608,21 @@ pub fn erp_check_books(store: ErpStore) -> text:
 fn erp_find_problem(store: ErpStore) -> Result<text, text>:
     for row in erp_query(store, "SELECT entry_id, SUM(amount) AS s FROM lines GROUP BY entry_id", [])?:
         if erp_col(row, "s") != 0: return Ok("journal entry {erp_col(row, "entry_id")} does not balance")
+    var sums: Dict<i64, i64> = {}
+    for row in erp_query(store, "SELECT day, account, SUM(amount) AS s FROM lines GROUP BY day, account", [])?:
+        val id = erp_day_key(erp_txt(row, "day")) + erp_col(row, "account")
+        sums[id] = erp_col(row, "s")
+    var agreed = 0
+    for row in erp_query(store, "SELECT id, day, account, amount FROM day_totals", [])?:
+        val id = erp_col(row, "id")
+        if not sums.contains_key(id) or sums[id] != erp_col(row, "amount"): return Ok("the daily total of account {erp_col(row, "account")} on {erp_txt(row, "day")} differs from the ledger")
+        agreed = agreed + 1
+    if agreed != sums.len(): return Ok("a daily total is missing")
+    for account in [cash_account(), ERP_BANK]:
+        val last = erp_last_statement(store, account)?
+        val expected = last.balance + erp_sum(store, "SELECT SUM(l.amount) AS s FROM uncleared u JOIN lines l ON l.id = u.line_id WHERE u.account = ?", [erp_i(account)])?
+        val held = erp_sum(store, "SELECT SUM(amount) AS s FROM lines WHERE account = ?", [erp_i(account)])?
+        if held != expected: return Ok("account {account} holds {erp_money(held)}, but its statements and uncleared lines give {erp_money(expected)}")
     var ar = 0
     var ap = 0
     for row in erp_query(store, "SELECT kind, total, paid FROM docs WHERE status = ?", [erp_t("open")])?:
