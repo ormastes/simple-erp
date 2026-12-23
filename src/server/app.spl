@@ -342,7 +342,7 @@ fn erp_write(app: ErpApp, ctx: ErpCtx, who: ErpSession, path: text, form: Dict<t
             val _ = erp_reconcile(s, ctx, erp_fi(form, "account"), day, erp_fd(form, "balance", 2, ERP_MAX_MONEY)?, picked, erp_f(form, "through") == "1")?
             Ok("/reconcile?account={erp_fi(form, "account")}")
         "/reconcile/undo":
-            val _ = erp_unreconcile(s, ctx, erp_fi(form, "account"), erp_fi(form, "statement"))?
+            val _ = erp_unreconcile(s, ctx, erp_fi(form, "account"), erp_f(form, "statement"))?
             Ok("/reconcile?account={erp_fi(form, "account")}")
         "/close":
             val _ = erp_close_through(s, ctx, day)?
@@ -467,6 +467,13 @@ pub fn erp_verify_pending(waiting: text, checked: text, check: fn(text) -> text)
     if tries != "!!":
         if not file_atomic_write(checked, if tries == "!": "!!" else: "!"): return false
         problem = check(target)
+        # The child of a server that crashed still holds the copy: wait for it.
+        if problem.contains("is in use by a running erp-server"):
+            if tries == "":
+                file_delete(checked)
+            else:
+                file_atomic_write(checked, tries)
+            return false
     if not file_atomic_write(checked, "=" + problem): return false
     file_delete(waiting)
 

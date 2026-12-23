@@ -123,6 +123,7 @@ jobs:
             sleep 1
           done
           expect "Last successful backup: $today"
+          grep -q "backup checked" shop.log
           page '/settings?check=1'; expect 'All entries balance'
           kill "$server"; wait "$server" || true
           ./erp-server check --db shop.db

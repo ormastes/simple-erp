@@ -11,7 +11,7 @@ use std.spec
 use std.io_runtime.{dir_create_all, file_delete, file_copy, file_read}
 use server.store.{erp_day_in, ErpStore, ErpCtx, erp_open, erp_query, erp_exec, erp_i, erp_t, erp_col, erp_txt, erp_audit_check}
 use server.num.{erp_parse_decimal, erp_money, erp_qty, erp_mul_div, erp_day_ok}
-use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_credit, erp_balances, erp_check_books, erp_reconcile, erp_unreconcile, erp_last_statement}
+use server.books.{ErpPost, ErpDocLine, erp_post_journal, erp_add_party, erp_add_item, erp_count_stock, erp_add_doc, erp_invoice_quote, erp_void_doc, erp_pay, erp_void_payment, erp_close_through, erp_credit, erp_balances, erp_check_books, erp_reconcile, erp_unreconcile, erp_last_statement, erp_statement_key}
 
 fn ctx(key: text) -> ErpCtx:
     ErpCtx(user_id: 1, role: "admin", key: key)
@@ -264,11 +264,13 @@ describe "ERP upgrade, bill accounts and bank reconciliation":
         erp_reconcile(s, ctx(""), 105, "2026-01-31", 51000, [], true).unwrap()
         expect(erp_last_statement(s, 105).unwrap().balance).to_equal(51000)
         val last = erp_last_statement(s, 105).unwrap()
-        expect(err_of(erp_unreconcile(s, ctx(""), 105, last.id - 1))).to_contain("reload the page")
-        erp_unreconcile(s, ctx(""), 105, last.id).unwrap()
+        erp_unreconcile(s, ctx(""), 105, erp_statement_key(last)).unwrap()
         # everything but the outstanding payment
         erp_reconcile(s, ctx(""), 105, "2026-01-31", 56000, [paid], true).unwrap()
-        erp_unreconcile(s, ctx(""), 105, erp_last_statement(s, 105).unwrap().id).unwrap()
+        # the new statement has the old one's id; a page from before must not undo it
+        expect(erp_last_statement(s, 105).unwrap().id).to_equal(last.id)
+        expect(err_of(erp_unreconcile(s, ctx(""), 105, erp_statement_key(last)))).to_contain("reload the page")
+        erp_unreconcile(s, ctx(""), 105, erp_statement_key(erp_last_statement(s, 105).unwrap())).unwrap()
         expect(erp_last_statement(s, 105).unwrap().day).to_equal("2026-01-20")
         expect(erp_check_books(s)).to_equal("")
     it "notices a daily total or cleared line that disagrees with the ledger":

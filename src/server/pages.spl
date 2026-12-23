@@ -9,7 +9,7 @@ use server.store.{ErpStore, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_one, 
 use server.num.{erp_money, erp_qty}
 use server.auth.{ErpSession, erp_allowed, erp_roles}
 use kernel.posting.{tax_payable_account}
-use server.books.{ERP_INPUT_TAX, ErpBalance, erp_balances, erp_total_of, erp_check_books, erp_is_cash, erp_last_statement}
+use server.books.{ERP_INPUT_TAX, ErpBalance, erp_balances, erp_total_of, erp_check_books, erp_is_cash, erp_last_statement, erp_statement_key}
 use std.database.sql.types.{DbRow}
 
 val ERP_PAGE_ROWS: i64 = 100
@@ -408,19 +408,23 @@ pub fn erp_reconcile_page(v: ErpView, account: i64, form: Dict<text, text>, mess
     var body = erp_error_box(message) + "<p class=\"noprint\"><a href=\"/reconcile?account=105\">Bank</a> &middot; <a href=\"/reconcile?account=100\">Cash</a></p>"
     body = body + "<p>" + (if last.id == 0: "Nothing is reconciled yet." else: "Reconciled through {last.day} at " + erp_money(last.balance) + ".") + " Tick the lines that appear on the statement.</p>"
     var rows: [[ErpCell]] = []
-    val open = erp_query(v.store, "SELECT line_id FROM uncleared WHERE account = ? ORDER BY line_id LIMIT {ERP_LEDGER_ROWS}", [erp_i(account)])?
+    val open = erp_query(v.store, "SELECT line_id FROM uncleared WHERE account = ? ORDER BY line_id DESC LIMIT {ERP_LEDGER_ROWS}", [erp_i(account)])?
     for row in open:
         val id = erp_col(row, "line_id")
         val ln = erp_one(v.store, "SELECT entry_id, day, amount FROM lines WHERE id = ?", [erp_i(id)], "ledger line {id}")?
         val memo = erp_txt(erp_one(v.store, "SELECT memo FROM entries WHERE id = ?", [erp_i(erp_col(ln, "entry_id"))], "entry")?, "memo")
         val tick = "<input type=\"checkbox\" name=\"l{id}\" value=\"1\" aria-label=\"" + erp_e(memo) + "\"" + (if form.contains_key("l{id}"): " checked" else: "") + ">"
         rows.push([ErpCell(html: tick, number: false), erp_c(erp_txt(ln, "day")), erp_c(memo), erp_n(erp_col(ln, "amount"))])
-    if open.len() == ERP_LEDGER_ROWS: body = body + "<p class=\"late\">Only the oldest {ERP_LEDGER_ROWS} open lines are shown.</p>"
+    if open.len() == ERP_LEDGER_ROWS: body = body + "<p class=\"late\">Only the newest {ERP_LEDGER_ROWS} open lines are shown; to reach older ones, reconcile up to an earlier date first.</p>"
     val kept_day = if form.contains_key("day"): form["day"] else: erp_today(v.store)
     val kept_balance = if form.contains_key("balance"): form["balance"] else: ""
-    val inputs = erp_hidden("account", "{account}") + erp_input("day", "Statement date", "date", kept_day) + erp_input("balance", "Closing balance", "text", kept_balance) + erp_select("through", "Lines", [("0", "The ticked ones"), ("1", "All up to the statement date, except the ticked ones")])
+    # Keeps the choice after a refusal: the ticks stay, so their meaning must.
+    val ticked = ("0", "The ticked ones")
+    val others = ("1", "All up to the statement date, except the ticked ones")
+    val ways = if form.contains_key("through") and form["through"] == "1": [others, ticked] else: [ticked, others]
+    val inputs = erp_hidden("account", "{account}") + erp_input("day", "Statement date", "date", kept_day) + erp_input("balance", "Closing balance", "text", kept_balance) + erp_select("through", "Lines", ways)
     body = body + erp_form(v, "bank.reconcile", "/reconcile", "Reconcile", inputs + erp_table(["", "Date", "Description", "#Amount"], rows, []))
-    if last.id > 0: body = body + erp_form(v, "bank.reconcile", "/reconcile/undo", "Undo the last reconciliation", erp_hidden("account", "{account}") + erp_hidden("statement", "{last.id}"))
+    if last.id > 0: body = body + erp_form(v, "bank.reconcile", "/reconcile/undo", "Undo the last reconciliation", erp_hidden("account", "{account}") + erp_hidden("statement", erp_statement_key(last)))
     Ok(erp_page(v, if account == 105: "Bank reconciliation" else: "Cash reconciliation", body))
 
 pub fn erp_settings_page(v: ErpView, check: bool, message: text) -> Result<text, text>:

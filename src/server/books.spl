@@ -557,16 +557,19 @@ fn erp_do_reconcile(store: ErpStore, account: i64, day: text, balance: i64, pick
         val _ = erp_exec(store, "INSERT INTO cleared (line_id, statement_id) VALUES (?, ?)", [erp_i(id), erp_i(statement)])?
     Ok(statement)
 
+# Names one statement; ids alone are used again after an undo.
+pub fn erp_statement_key(st: ErpStatement) -> text: "{st.id} {st.day} {st.balance}"
+
 # Takes back the last reconciliation of an account.
-pub fn erp_unreconcile(store: ErpStore, ctx: ErpCtx, account: i64, statement: i64) -> Result<i64, text>:
+pub fn erp_unreconcile(store: ErpStore, ctx: ErpCtx, account: i64, statement: text) -> Result<i64, text>:
     val seen = erp_begin(store, ctx, "bank.unreconcile")?
     if seen > 0: return Ok(seen)
     erp_finish(store, ctx, "bank.unreconcile", "{account}", erp_do_unreconcile(store, account, statement))
 
-fn erp_do_unreconcile(store: ErpStore, account: i64, statement: i64) -> Result<i64, text>:
+fn erp_do_unreconcile(store: ErpStore, account: i64, statement: text) -> Result<i64, text>:
     val last = erp_last_statement(store, account)?
     if last.id == 0: return Err("nothing is reconciled yet")
-    if last.id != statement: return Err("another reconciliation is now the last one; reload the page")
+    if erp_statement_key(last) != statement: return Err("another reconciliation is now the last one; reload the page")
     for row in erp_query(store, "SELECT line_id FROM cleared WHERE statement_id = ?", [erp_i(last.id)])?:
         val _ = erp_exec(store, "INSERT INTO uncleared (line_id, account) VALUES (?, ?)", [erp_i(erp_col(row, "line_id")), erp_i(account)])?
     val _ = erp_exec(store, "DELETE FROM cleared WHERE statement_id = ?", [erp_i(last.id)])?
