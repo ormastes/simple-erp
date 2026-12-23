@@ -8,12 +8,13 @@ uses: sign in, set up, quote, invoice, get paid, restart, and close the month.
 """
 
 use std.spec
+use std.nogc_sync_mut.io.file_ops.{file_atomic_write}
 use std.io_runtime.{dir_create_all, file_delete}
-use server.store.{ErpStore, ErpCtx, erp_open, erp_set_meta}
+use server.store.{ErpStore, ErpCtx, erp_open, erp_set_meta, erp_meta}
 use server.auth.{erp_add_user}
 use server.books.{erp_check_books}
 use server.store.{erp_query}
-use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_backup, erp_daily_backup, erp_client_key, erp_save_failures}
+use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_backup, erp_daily_backup, erp_client_key, erp_save_failures, erp_verify_pending, erp_verify_copy, erp_backup_file}
 
 fn boot(name: text) -> ErpApp:
     val path = "build/server_app_{name}.db"
@@ -26,6 +27,9 @@ fn boot(name: text) -> ErpApp:
     erp_add_user(s, ctx, "root", "admin", "correct horse").unwrap()
     erp_add_user(s, ctx, "amy", "sales", "battery staple").unwrap()
     erp_app_new(s, false, "build/server_app_backups")
+
+fn broken_check(target: text) -> text:
+    "disk on fire"
 
 fn header(r: ErpReply, name: text) -> text:
     for h in r.headers:
@@ -183,3 +187,70 @@ describe "ERP working day":
         setup(app, root)
         val copy = erp_open(erp_backup(app).unwrap()).unwrap()
         expect(erp_check_books(copy)).to_equal("")
+    it "has backups checked elsewhere and reports what the check found":
+        var app = boot("elsewhere")
+        app.backup_dir = "build/server_app_elsewhere"
+        val waiting = erp_backup_file(app.backup_dir, app.store.path, "pending")
+        val checked = erp_backup_file(app.backup_dir, app.store.path, "checked")
+        for path in [waiting, checked]: file_delete(path)
+        app.check_elsewhere = true
+        expect(erp_daily_backup(app)).to_contain("backup written")
+        expect(erp_daily_backup(app)).to_equal("")
+        expect(erp_backup(app).unwrap_err()).to_contain("still being checked")
+        # midnight passes while the check runs: nothing is lost, then a new copy
+        erp_set_meta(app.store, "backup_tried", "2026-01-01").unwrap()
+        expect(erp_daily_backup(app)).to_contain("still being checked")
+        expect(erp_daily_backup(app)).to_equal("")
+        expect(erp_meta(app.store, "last_backup")).to_equal("")
+        expect(erp_verify_pending(waiting, checked, erp_verify_copy)).to_equal(true)
+        expect(erp_verify_pending(waiting, checked, erp_verify_copy)).to_equal(false)
+        expect(erp_daily_backup(app)).to_equal("backup checked")
+        expect(erp_meta(app.store, "last_backup")).to_equal("2026-01-01")
+        expect(erp_meta(app.store, "backup_error")).to_equal("")
+        expect(erp_daily_backup(app)).to_contain("backup written")
+        erp_verify_pending(waiting, checked, broken_check)
+        expect(erp_daily_backup(app)).to_contain("ERROR")
+        expect(erp_meta(app.store, "backup_error")).to_contain("disk on fire")
+        # two attempts that never ended are a failure, not a reason to go on
+        erp_backup(app).unwrap()
+        file_atomic_write(checked, "!!")
+        expect(erp_verify_pending(waiting, checked, erp_verify_copy)).to_equal(true)
+        expect(erp_daily_backup(app)).to_contain("stopped twice")
+    it "reconciles the bank from its page and keeps the ticks when refused":
+        val app = boot("bank")
+        val root = login(app, "root", "correct+horse")
+        setup(app, root)
+        send(app, root, "/doc/new", "s1", "kind=sale&party=1&day=2026-01-10&due=2026-02-10&item1=1&qty1=10")
+        expect(send(app, root, "/pay", "y1", "doc=2&day=2026-01-20&amount=27.50&account=105").status).to_equal(303)
+        val page = get(app, root, "/reconcile", "").body
+        expect(page).to_contain("Payment INV-000001")
+        val line = between(page, "name=\"l", "\"")
+        val no = send(app, root, "/reconcile", "r1", "account=105&day=2026-01-31&balance=27.00&l{line}=1&through=0")
+        expect(no.status).to_equal(422)
+        expect(no.body).to_contain("difference of -0.50")
+        expect(no.body).to_contain(" checked")
+        expect(get(app, root, "/reconcile", "account=105&day=2026-01-20").body).to_contain("name=\"l{line}\"")
+        expect(get(app, root, "/reconcile", "account=105&day=2026-01-19").body.contains("name=\"l{line}\"")).to_equal(false)
+        val no2 = send(app, root, "/reconcile", "r1b", "account=105&day=2026-01-31&balance=27.00&through=1").body
+        expect(no2.index_of("value=\"1\">All up to").unwrap() < no2.index_of("value=\"0\">The ticked").unwrap()).to_equal(true)
+        expect(send(app, root, "/reconcile", "r2", "account=105&day=2026-01-31&balance=27.50&l{line}=1&through=0").status).to_equal(303)
+        expect(get(app, root, "/reconcile", "").body).to_contain("Reconciled through 2026-01-31 at 27.50")
+        expect(send(app, root, "/reconcile/undo", "r3", "account=105&statement=" + between(get(app, root, "/reconcile", "").body, "name=\"statement\" value=\"", "\"").replace(" ", "+")).status).to_equal(303)
+        expect(get(app, root, "/reconcile", "").body).to_contain("Nothing is reconciled yet")
+        val amy = login(app, "amy", "battery+staple")
+        expect(get(app, amy, "/reconcile", "").status).to_equal(403)
+        expect(send(app, amy, "/reconcile", "r4", "account=105&day=2026-01-31&balance=27.50&through=1").status).to_equal(403)
+    it "shows a ledger period with its opening balance":
+        val app = boot("ledger")
+        val root = login(app, "root", "correct+horse")
+        setup(app, root)
+        send(app, root, "/journal", "j1", "day=2026-02-01&memo=Capital&account1=105&debit1=500&account2=300&credit2=500")
+        send(app, root, "/journal", "j2", "day=2026-03-01&memo=Rent&account1=510&debit1=120&account2=105&credit2=120")
+        val march = get(app, root, "/ledger", "account=105&from=2026-03-01&to=2026-03-31").body
+        expect(march).to_contain("500.00")
+        expect(march).to_contain("380.00")
+        expect(march.contains("Capital")).to_equal(false)
+        # a period that ends before it starts falls back to the month of its end
+        expect(get(app, root, "/ledger", "account=105&from=2026-04-01&to=2026-03-31").body).to_contain("380.00")
+        expect(get(app, root, "/reports", "from=2026-03-01&to=2026-03-31").body).to_contain("/ledger?account=510&amp;from=2026-03-01&amp;to=2026-03-31")
+        expect(get(app, root, "/settings", "check=1").body).to_contain("All entries balance")

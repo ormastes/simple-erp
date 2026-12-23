@@ -6,13 +6,14 @@
 
 use web.dashboard.{html_escape}
 use server.store.{ErpStore, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_one, erp_meta, erp_day_of, erp_today}
-use server.num.{erp_money, erp_qty}
+use server.num.{erp_money, erp_qty, erp_day_ok}
 use server.auth.{ErpSession, erp_allowed, erp_roles}
 use kernel.posting.{tax_payable_account}
-use server.books.{ERP_INPUT_TAX, ErpBalance, erp_balances, erp_total_of, erp_check_books}
+use server.books.{ERP_INPUT_TAX, ErpBalance, erp_balances, erp_total_of, erp_check_books, erp_is_cash, erp_last_statement, erp_statement_key}
 use std.database.sql.types.{DbRow}
 
 val ERP_PAGE_ROWS: i64 = 100
+val ERP_LEDGER_ROWS: i64 = 500
 
 # One request being answered. `key` is the fresh idempotency key printed into
 # every form on the page.
@@ -46,8 +47,8 @@ pub fn erp_login_page(message: text) -> text:
 
 pub fn erp_page(v: ErpView, title: text, body: text) -> text:
     var nav = "<nav><span>" + erp_e(erp_meta(v.store, "company")) + "</span>"
-    for link in [("/", "Home"), ("/docs?kind=quote", "Quotes"), ("/docs?kind=sale", "Invoices"), ("/docs?kind=purchase", "Bills"), ("/parties", "Contacts"), ("/items", "Items"), ("/journal", "Journal"), ("/reports", "Reports"), ("/settings", "Settings")]:
-        if (link.0 == "/journal" or link.0 == "/reports") and not erp_allowed(v.who.role, "books.read"): continue
+    for link in [("/", "Home"), ("/docs?kind=quote", "Quotes"), ("/docs?kind=sale", "Invoices"), ("/docs?kind=purchase", "Bills"), ("/parties", "Contacts"), ("/items", "Items"), ("/journal", "Journal"), ("/reconcile", "Bank"), ("/reports", "Reports"), ("/settings", "Settings")]:
+        if ["/journal", "/reconcile", "/reports"].contains(link.0) and not erp_allowed(v.who.role, "books.read"): continue
         nav = nav + "<a href=\"" + link.0 + "\">" + link.1 + "</a>"
     nav = nav + "<form method=\"post\" action=\"/logout\">" + erp_hidden("csrf", v.who.csrf) + "<button>Sign out " + erp_e(v.who.name) + "</button></form></nav>"
     erp_shell(title, nav, body)
@@ -188,8 +189,14 @@ pub fn erp_new_doc_page(v: ErpView, kind: text, message: text) -> Result<text, t
     if kind == "purchase": inner = inner + erp_input("reference", "Supplier's bill number", "text", "")
     # ponytail: 10 fixed lines keep the form free of JavaScript; add an
     # "add line" round trip if real documents need more.
+    var accounts: [(text, text)] = [("0", "510 Operating Expense")]
+    if kind == "purchase":
+        for a in erp_query(v.store, "SELECT id, name, kind FROM accounts ORDER BY id", [])?:
+            val id = erp_col(a, "id")
+            val sort = erp_txt(a, "kind")
+            if (sort == "expense" or sort == "asset") and not [100, 105, 110, 120, 130, 510].contains(id): accounts.push(("{id}", "{id} " + erp_txt(a, "name")))
     for n in 1..11:
-        inner = inner + "<div>" + erp_select("item{n}", "Item {n}", items) + erp_input("descr{n}", "Description", "text", "") + erp_input("qty{n}", "Quantity", "text", "") + erp_input("price{n}", "Unit price", "text", "") + erp_input("tax{n}", "Tax %", "text", "") + "</div>"
+        inner = inner + "<div>" + erp_select("item{n}", "Item {n}", items) + erp_input("descr{n}", "Description", "text", "") + erp_input("qty{n}", "Quantity", "text", "") + erp_input("price{n}", "Unit price", "text", "") + erp_input("tax{n}", "Tax %", "text", "") + (if kind == "purchase": erp_select("account{n}", "Not stock: post to", accounts) else: "") + "</div>"
     val hint = "<p>Leave price and tax empty to use the item's own. Lines without a quantity are ignored.</p>"
     Ok(erp_page(v, "New " + (if kind == "sale": "invoice" elif kind == "purchase": "bill" else: "quote"), erp_error_box(message) + hint + erp_form(v, "{kind}.post", "/doc/new", "Save", inner)))
 
@@ -303,10 +310,10 @@ pub fn erp_journal_page(v: ErpView, before: i64, message: text) -> Result<text, 
     val account_form = erp_form(v, "account.add", "/accounts", "Add account", erp_input("id", "Number", "text", "") + erp_input("name", "Name", "text", "") + erp_select("kind", "Type", [("expense", "Expense"), ("revenue", "Revenue"), ("asset", "Asset"), ("liability", "Liability"), ("equity", "Equity")]))
     Ok(erp_page(v, "Journal", erp_error_box(message) + erp_form(v, "journal.post", "/journal", "Post entry", inner) + account_form + erp_table(["Entry", "Date", "Description", "Source"], rows, []) + older))
 
-fn erp_balance_rows(balances: [ErpBalance], kinds: [text], sign: i64) -> [[ErpCell]]:
+fn erp_balance_rows(balances: [ErpBalance], kinds: [text], sign: i64, period: text) -> [[ErpCell]]:
     var rows: [[ErpCell]] = []
     for b in balances:
-        if kinds.contains(b.kind): rows.push([erp_a("/ledger?account={b.account}", "{b.account} " + b.name), erp_n(sign * b.amount)])
+        if kinds.contains(b.kind): rows.push([erp_a("/ledger?account={b.account}" + period, "{b.account} " + b.name), erp_n(sign * b.amount)])
     rows
 
 pub fn erp_reports_page(v: ErpView, from_day: text, to_day: text, message: text) -> Result<text, text>:
@@ -315,11 +322,11 @@ pub fn erp_reports_page(v: ErpView, from_day: text, to_day: text, message: text)
     var body = erp_error_box(message) + "<form class=\"f\" method=\"get\" action=\"/reports\">" + erp_input("from", "From", "date", from_day) + erp_input("to", "To", "date", to_day) + "<button>Show</button></form>"
     body = body + "<p class=\"noprint\"><a href=\"/export/ledger.csv\">Ledger CSV</a> &middot; <a href=\"/export/docs.csv\">Documents CSV</a> &middot; <a href=\"/export/trial.csv?to={to_day}\">Trial balance CSV</a></p>"
     val profit = 0 - erp_total_of(period, "revenue") - erp_total_of(period, "expense")
-    body = body + "<h2>Profit and loss {from_day} to {to_day}</h2>" + erp_table(["Revenue", "#Amount"], erp_balance_rows(period, ["revenue"], -1), [erp_c("Total revenue"), erp_n(0 - erp_total_of(period, "revenue"))])
-    body = body + erp_table(["Expense", "#Amount"], erp_balance_rows(period, ["expense"], 1), [erp_c("Total expense"), erp_n(erp_total_of(period, "expense"))]) + "<p><b>Net profit " + erp_money(profit) + "</b></p>"
+    body = body + "<h2>Profit and loss {from_day} to {to_day}</h2>" + erp_table(["Revenue", "#Amount"], erp_balance_rows(period, ["revenue"], -1, "&from={from_day}&to={to_day}"), [erp_c("Total revenue"), erp_n(0 - erp_total_of(period, "revenue"))])
+    body = body + erp_table(["Expense", "#Amount"], erp_balance_rows(period, ["expense"], 1, "&from={from_day}&to={to_day}"), [erp_c("Total expense"), erp_n(erp_total_of(period, "expense"))]) + "<p><b>Net profit " + erp_money(profit) + "</b></p>"
     val earned = 0 - erp_total_of(asof, "revenue") - erp_total_of(asof, "expense")
-    body = body + "<h2>Balance sheet at {to_day}</h2>" + erp_table(["Assets", "#Amount"], erp_balance_rows(asof, ["asset"], 1), [erp_c("Total assets"), erp_n(erp_total_of(asof, "asset"))])
-    var owed = erp_balance_rows(asof, ["liability", "equity"], -1)
+    body = body + "<h2>Balance sheet at {to_day}</h2>" + erp_table(["Assets", "#Amount"], erp_balance_rows(asof, ["asset"], 1, "&from={from_day}&to={to_day}"), [erp_c("Total assets"), erp_n(erp_total_of(asof, "asset"))])
+    var owed = erp_balance_rows(asof, ["liability", "equity"], -1, "&from={from_day}&to={to_day}")
     owed.push([erp_c("Profit to date"), erp_n(earned)])
     body = body + erp_table(["Liabilities and equity", "#Amount"], owed, [erp_c("Total liabilities and equity"), erp_n(earned - erp_total_of(asof, "liability") - erp_total_of(asof, "equity"))])
     var trial: [[ErpCell]] = []
@@ -370,19 +377,66 @@ fn erp_day_number(day: text) -> i64:
     val shifted = if m > 2: m - 3 else: m + 9
     365 * y + y / 4 - y / 100 + y / 400 + (153 * shifted + 2) / 5 + d
 
-pub fn erp_ledger_page(v: ErpView, account: i64) -> Result<text, text>:
+# One account over a period. Only days with movement are read, and at most
+# ERP_LEDGER_ROWS lines are shown; the CSV export has everything.
+pub fn erp_ledger_page(v: ErpView, account: i64, from_day: text, to_day: text) -> Result<text, text>:
     val a = erp_one(v.store, "SELECT name FROM accounts WHERE id = ?", [erp_i(account)], "account {account}")?
-    var memos: Dict<i64, text> = {}
-    for en in erp_query(v.store, "SELECT id, memo FROM entries", [])?:
-        memos[erp_col(en, "id")] = erp_txt(en, "memo")
-    var rows: [[ErpCell]] = []
     var running = 0
-    for ln in erp_query(v.store, "SELECT entry_id, day, amount FROM lines WHERE account = ? ORDER BY day, id", [erp_i(account)])?:
-        running = running + erp_col(ln, "amount")
-        rows.push([erp_c(erp_txt(ln, "day")), erp_c("{erp_col(ln, "entry_id")}"), erp_c(memos[erp_col(ln, "entry_id")]), erp_n(erp_col(ln, "amount")), erp_n(running)])
-    Ok(erp_page(v, "Ledger: {account} " + erp_txt(a, "name"), erp_table(["Date", "Entry", "Description", "#Amount", "#Balance"], rows, [])))
+    var days: [text] = []
+    for t in erp_query(v.store, "SELECT day, amount FROM day_totals WHERE account = ? AND day <= ? ORDER BY day", [erp_i(account), erp_t(to_day)])?:
+        if erp_txt(t, "day") < from_day: running = running + erp_col(t, "amount") else: days.push(erp_txt(t, "day"))
+    var rows: [[ErpCell]] = [[erp_c(from_day), erp_c(""), erp_c("Opening balance"), erp_c(""), erp_n(running)]]
+    var cut = false
+    for day in days:
+        if cut: break
+        for ln in erp_query(v.store, "SELECT entry_id, amount FROM lines WHERE account = ? AND day = ? ORDER BY id LIMIT {ERP_LEDGER_ROWS + 1}", [erp_i(account), erp_t(day)])?:
+            if rows.len() > ERP_LEDGER_ROWS:
+                cut = true
+                break
+            val entry = erp_col(ln, "entry_id")
+            val memo = erp_txt(erp_one(v.store, "SELECT memo FROM entries WHERE id = ?", [erp_i(entry)], "entry {entry}")?, "memo")
+            running = running + erp_col(ln, "amount")
+            rows.push([erp_c(day), erp_c("{entry}"), erp_c(memo), erp_n(erp_col(ln, "amount")), erp_n(running)])
+    val period = "<form class=\"f\" method=\"get\" action=\"/ledger\">" + erp_hidden("account", "{account}") + erp_input("from", "From", "date", from_day) + erp_input("to", "To", "date", to_day) + "<button>Show</button></form>"
+    val more = if cut: "<p class=\"late\">Only the first {ERP_LEDGER_ROWS} lines are shown. Choose a shorter period, or export the ledger as CSV under Reports.</p>" else: ""
+    Ok(erp_page(v, "Ledger: {account} " + erp_txt(a, "name"), period + more + erp_table(["Date", "Entry", "Description", "#Amount", "#Balance"], rows, [])))
 
-pub fn erp_settings_page(v: ErpView, message: text) -> Result<text, text>:
+# Ticks survive a refused statement: `form` is what was sent.
+pub fn erp_reconcile_page(v: ErpView, account: i64, form: Dict<text, text>, message: text) -> Result<text, text>:
+    if not erp_is_cash(account): return Err("only Cash and Bank can be reconciled")
+    val last = erp_last_statement(v.store, account)?
+    var body = erp_error_box(message) + "<p class=\"noprint\"><a href=\"/reconcile?account=105\">Bank</a> &middot; <a href=\"/reconcile?account=100\">Cash</a></p>"
+    body = body + "<p>" + (if last.id == 0: "Nothing is reconciled yet." else: "Reconciled through {last.day} at " + erp_money(last.balance) + ".") + " Tick the lines that appear on the statement.</p>"
+    var rows: [[ErpCell]] = []
+    # A chosen date narrows the list, so every line can be reached; the join
+    # costs time on large books and is skipped without one.
+    val upto = if form.contains_key("day") and erp_day_ok(form["day"]): form["day"] else: ""
+    var sql = "SELECT line_id FROM uncleared WHERE account = ? ORDER BY line_id DESC LIMIT {ERP_LEDGER_ROWS}"
+    var keys = [erp_i(account)]
+    if upto != "":
+        sql = "SELECT u.line_id AS line_id FROM uncleared u JOIN lines l ON l.id = u.line_id WHERE u.account = ? AND l.day <= ? ORDER BY u.line_id DESC LIMIT {ERP_LEDGER_ROWS}"
+        keys.push(erp_t(upto))
+    val open = erp_query(v.store, sql, keys)?
+    for row in open:
+        val id = erp_col(row, "line_id")
+        val ln = erp_one(v.store, "SELECT entry_id, day, amount FROM lines WHERE id = ?", [erp_i(id)], "ledger line {id}")?
+        val memo = erp_txt(erp_one(v.store, "SELECT memo FROM entries WHERE id = ?", [erp_i(erp_col(ln, "entry_id"))], "entry")?, "memo")
+        val tick = "<input type=\"checkbox\" name=\"l{id}\" value=\"1\" aria-label=\"" + erp_e(memo) + "\"" + (if form.contains_key("l{id}"): " checked" else: "") + ">"
+        rows.push([ErpCell(html: tick, number: false), erp_c(erp_txt(ln, "day")), erp_c(memo), erp_n(erp_col(ln, "amount"))])
+    if open.len() == ERP_LEDGER_ROWS: body = body + "<p class=\"late\">Only the newest {ERP_LEDGER_ROWS} open lines are shown; choose an earlier date to see older ones.</p>"
+    val kept_day = if form.contains_key("day"): form["day"] else: erp_today(v.store)
+    val kept_balance = if form.contains_key("balance"): form["balance"] else: ""
+    # Keeps the choice after a refusal: the ticks stay, so their meaning must.
+    val ticked = ("0", "The ticked ones")
+    val others = ("1", "All up to the statement date, except the ticked ones")
+    val ways = if form.contains_key("through") and form["through"] == "1": [others, ticked] else: [ticked, others]
+    val inputs = erp_hidden("account", "{account}") + erp_input("day", "Statement date", "date", kept_day) + erp_input("balance", "Closing balance", "text", kept_balance) + erp_select("through", "Lines", ways)
+    body = body + "<form class=\"f\" method=\"get\" action=\"/reconcile\">" + erp_hidden("account", "{account}") + erp_input("day", "Lines up to", "date", kept_day) + "<button>Show</button></form>"
+    body = body + erp_form(v, "bank.reconcile", "/reconcile", "Reconcile", inputs + erp_table(["", "Date", "Description", "#Amount"], rows, []))
+    if last.id > 0: body = body + erp_form(v, "bank.reconcile", "/reconcile/undo", "Undo the last reconciliation", erp_hidden("account", "{account}") + erp_hidden("statement", erp_statement_key(last)))
+    Ok(erp_page(v, if account == 105: "Bank reconciliation" else: "Cash reconciliation", body))
+
+pub fn erp_settings_page(v: ErpView, check: bool, message: text) -> Result<text, text>:
     var body = erp_error_box(message) + "<h2>My password</h2>" + "<form class=\"f\" method=\"post\" action=\"/password\">" + erp_hidden("csrf", v.who.csrf) + erp_hidden("key", v.key) + erp_input("old", "Current password", "password", "") + erp_input("password", "New password", "password", "") + "<button>Change</button></form>"
     if erp_allowed(v.who.role, "user.add"):
         body = body + "<h2>Company</h2>" + erp_form(v, "settings.save", "/settings", "Save", erp_input("company", "Name", "text", erp_meta(v.store, "company")) + erp_input("currency", "Currency", "text", erp_meta(v.store, "currency")) + erp_input("utc_offset_minutes", "UTC offset, minutes (Seoul 540)", "text", if erp_meta(v.store, "utc_offset_minutes") == "": "0" else: erp_meta(v.store, "utc_offset_minutes")) + erp_input("company_tax_id", "Tax ID", "text", erp_meta(v.store, "company_tax_id")) + erp_input("company_address", "Address", "text", erp_meta(v.store, "company_address")))
@@ -400,8 +454,9 @@ pub fn erp_settings_page(v: ErpView, message: text) -> Result<text, text>:
         val last = erp_meta(v.store, "last_backup")
         body = body + "<h2>Backup</h2><p>Last successful backup: " + (if last == "": "none yet" else: last) + "</p>" + erp_error_box(erp_meta(v.store, "backup_error")) + erp_form(v, "backup", "/backup", "Back up now", "")
     if erp_allowed(v.who.role, "audit.read"):
-        val problem = erp_check_books(v.store)
-        body = body + "<h2>Books check</h2><p>" + (if problem == "": "All entries balance; invoices, bills, stock and audit trail tie to the ledger." else: erp_e(problem)) + "</p>"
+        # Reads the whole company, so only on request.
+        val problem = if check: erp_check_books(v.store) else: ""
+        body = body + "<h2>Books check</h2><p>" + (if not check: "<a href=\"/settings?check=1\">Check the books now</a>. Every backup is checked too." elif problem == "": "All entries balance; invoices, bills, stock and audit trail tie to the ledger." else: erp_e(problem)) + "</p>"
         var trail: [[ErpCell]] = []
         for a in erp_query(v.store, "SELECT id, at, user_id, action, ref, detail FROM audit ORDER BY id DESC LIMIT {ERP_PAGE_ROWS}", [])?:
             trail.push([erp_c("{erp_col(a, "id")}"), erp_c(erp_day_of(erp_col(a, "at"))), erp_c("{erp_col(a, "user_id")}"), erp_c(erp_txt(a, "action")), erp_c("{erp_col(a, "ref")}"), erp_c(erp_txt(a, "detail"))])

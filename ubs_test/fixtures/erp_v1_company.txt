@@ -1,0 +1,128 @@
+simple-pure-db-v3
+9276
+eb714c8d65e679e7d3670d62b17e1a7d1d0115d20999a2a6f0232b8c783a5b2e
+table|T4:meta|T1:kT1:v
+schema|T4:meta|T8:known-v1I1:0T4:textT4:text
+constraints|T4:meta|I1:0I1:0I1:0N0:I1:1N0:
+row|T4:meta|T8:currencyT3:USD
+row|T4:meta|T7:companyT2:v1
+row|T4:meta|T14:closed_throughT0:
+row|T4:meta|T14:schema_versionT1:1
+row|T4:meta|T11:last_backupT10:2026-12-22
+row|T4:meta|T12:backup_errorT0:
+row|T4:meta|T12:seq_purchaseT1:1
+row|T4:meta|T8:seq_saleT1:1
+table|T5:users|T2:idT4:nameT4:roleT2:pwT6:active
+schema|T5:users|T8:known-v1I1:0T7:integerT4:textT4:textT4:textT7:integer
+constraints|T5:users|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:
+index|T5:users|T10:users_nameI1:1I1:0T4:name
+row|T5:users|I1:1T5:adminT5:adminT118:pbkdf2-sha512:210000:c6c57a7e229d9667db5013ce38ce3386:ddc39847ef1e8699f2dbaeae47554e3eb473cd9feac2fe28676e947a014040ebI1:1
+table|T8:sessions|T10:token_hashT7:user_idT4:csrfT7:expires
+schema|T8:sessions|T8:known-v1I1:0T4:textT7:integerT4:textT7:integer
+constraints|T8:sessions|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:I1:1N0:
+row|T8:sessions|T64:41be5706e481328a75adf302ea569e0f47228172d23e5b7d5cecc129c09f90eaI1:1T32:981bd9956f700839c8325c65379b52a9I16:1798021610760600
+table|T4:idem|T1:kT6:actionT3:ref
+schema|T4:idem|T8:known-v1I1:0T4:textT4:textT7:integer
+constraints|T4:idem|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:
+row|T4:idem|T78:1:/parties:k1:ab69b5cb6b0667cd2e28a6e30897129be40953416f3fa75d449f292a390abb13T9:party.addI1:1
+row|T4:idem|T78:1:/parties:k2:a5ddb88f8e5564cca1ac8a3427fb4f7bfd2fa3297ebeaef25bc49709452b5624T9:party.addI1:2
+row|T4:idem|T76:1:/items:k3:17379f8d537c6f7ffc8da9aab7f2cda7ffbfc979f95f1f0a6df8f72c4beaf4d8T8:item.addI1:1
+row|T4:idem|T78:1:/doc/new:k4:6c8afb71d6be4762c6d2d6598575acc0331ed0360fb5dce61a831634cb5813ddT13:purchase.postI1:1
+row|T4:idem|T78:1:/doc/new:k5:67dfdf6e3996818c691fba3eede146a40fa1fde5294a7a79988350c3811a77d9T9:sale.postI1:2
+row|T4:idem|T74:1:/pay:k6:c68a2f6fb72d2ec416e5a7d8d8ecf7b5742b715c38c099f6305b8ed29acafa00T12:payment.postI1:1
+row|T4:idem|T74:1:/pay:k7:d54aad366cc9bc550505a79379c39f99eaa6fde627d1a9c571f12361b9f129baT12:payment.postI1:2
+row|T4:idem|T78:1:/journal:k8:039e23b7c8e0c15d555fdcbbfec7e58c2ca98d216daf08f2fa53c20a0a99ffc3T12:journal.postI1:5
+table|T5:audit|T2:idT2:atT7:user_idT6:actionT3:refT6:detailT4:hash
+schema|T5:audit|T8:known-v1I1:0T7:integerT7:integerT7:integerT4:textT7:integerT4:textT4:text
+constraints|T5:audit|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:
+row|T5:audit|I1:1I16:1797978410539396I1:0T8:user.addI1:1T16:admin role=adminT64:8e8a3a5ddc7cd7198b7aecf37c940cd62f48b6839f8ec3d3d0b054bff1eba530
+row|T5:audit|I1:2I16:1797978410992455I1:1T10:user.loginI1:1T0:T64:7c83262ea4d893b2aed9a7a5553ceb2426e4367327f65f4e8d7b45f86ed9971b
+row|T5:audit|I1:3I16:1797978410998319I1:1T9:party.addI1:1T4:AcmeT64:e3ef9733f903626c2bb9cfcf1fde2e9b55c1402a24aa88399c8091580bd49085
+row|T5:audit|I1:4I16:1797978411001221I1:1T9:party.addI1:2T4:MillT64:a11c826da2d35127eee1dacb99f62252fcbcc15f152d473bbb5edfeaafeeae7d
+row|T5:audit|I1:5I16:1797978411004193I1:1T8:item.addI1:1T4:BOLTT64:335214454c2e0515ec44cccad2f4ec9c59ee8a896ccd02bc31221facf89c2312
+row|T5:audit|I1:6I16:1797978411011063I1:1T13:purchase.postI1:1T21:2026-01-05 party=2 77T64:28d28822f4a88c0e7d11554ae571e8c5707c56ab926fdd662ae3c410319ed05e
+row|T5:audit|I1:7I16:1797978411015799I1:1T9:sale.postI1:2T19:2026-01-10 party=1 T64:251383dac89c8880f5a6d9497a3c9644bd3cdcb2d66519456f9e3e28cdc1f6b8
+row|T5:audit|I1:8I16:1797978411021090I1:1T12:payment.postI1:1T18:doc=2 amount=60.00T64:f17baeca551a7e846c3e858ede0d71567144df9831f56eef50444accf2bf3aa5
+row|T5:audit|I1:9I16:1797978411029702I1:1T12:payment.postI1:2T18:doc=1 amount=50.00T64:9b907bd7d88176abd890a937b68200ef0fc9fe7a84ff1e5d3caf2c9eb45ff8e9
+row|T5:audit|I2:10I16:1797978411032764I1:1T12:journal.postI1:5T18:2026-01-02 CapitalT64:540891fa1651290ddb651fc044b5cf334b5a549df0c7c6880cdfe949c9e8f55e
+table|T8:accounts|T2:idT4:nameT4:kind
+schema|T8:accounts|T8:known-v1I1:0T7:integerT4:textT4:text
+constraints|T8:accounts|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:
+row|T8:accounts|I3:100T4:CashT5:asset
+row|T8:accounts|I3:105T4:BankT5:asset
+row|T8:accounts|I3:110T19:Accounts ReceivableT5:asset
+row|T8:accounts|I3:120T9:InventoryT5:asset
+row|T8:accounts|I3:130T21:Input Tax RecoverableT5:asset
+row|T8:accounts|I3:150T12:Fixed AssetsT5:asset
+row|T8:accounts|I3:200T16:Accounts PayableT9:liability
+row|T8:accounts|I3:210T11:Tax PayableT9:liability
+row|T8:accounts|I3:220T5:LoansT9:liability
+row|T8:accounts|I3:300T12:Owner EquityT6:equity
+row|T8:accounts|I3:310T17:Retained EarningsT6:equity
+row|T8:accounts|I3:400T13:Sales RevenueT7:revenue
+row|T8:accounts|I3:410T12:Other IncomeT7:revenue
+row|T8:accounts|I3:500T18:Cost of Goods SoldT7:expense
+row|T8:accounts|I3:510T17:Operating ExpenseT7:expense
+row|T8:accounts|I3:520T15:Payroll ExpenseT7:expense
+row|T8:accounts|I3:530T20:Inventory AdjustmentT7:expense
+table|T7:parties|T2:idT4:kindT4:nameT5:emailT6:tax_idT7:address
+schema|T7:parties|T8:known-v1I1:0T7:integerT4:textT4:textT4:textT4:textT4:text
+constraints|T7:parties|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:
+row|T7:parties|I1:1T8:customerT4:AcmeT0:T0:T0:
+row|T7:parties|I1:2T8:supplierT4:MillT0:T0:T0:
+table|T5:items|T2:idT3:skuT4:nameT5:priceT7:tax_bpsT7:stockedT3:qtyT5:valueT7:reorder
+schema|T5:items|T8:known-v1I1:0T7:integerT4:textT4:textT7:integerT7:integerT7:integerT7:integerT7:integerT7:integer
+constraints|T5:items|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:
+index|T5:items|T9:items_skuI1:1I1:0T3:sku
+row|T5:items|I1:1T4:BOLTT4:BoltI3:250I4:1000I1:1I5:60000I4:6000I4:5000
+table|T7:entries|T2:idT3:dayT4:memoT6:sourceT3:refT7:user_id
+schema|T7:entries|T8:known-v1I1:0T7:integerT4:textT4:textT4:textT7:integerT7:integer
+constraints|T7:entries|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:
+row|T7:entries|I1:1T10:2026-01-05T16:BILL-000001 MillT8:purchaseI1:1I1:1
+row|T7:entries|I1:2T10:2026-01-10T15:INV-000001 AcmeT4:saleI1:2I1:1
+row|T7:entries|I1:3T10:2026-01-20T18:Payment INV-000001T7:paymentI1:2I1:1
+row|T7:entries|I1:4T10:2026-01-21T19:Payment BILL-000001T7:paymentI1:1I1:1
+row|T7:entries|I1:5T10:2026-01-02T7:CapitalT7:journalI1:0I1:1
+table|T5:lines|T2:idT8:entry_idT3:dayT7:accountT6:amount
+schema|T5:lines|T8:known-v1I1:0T7:integerT7:integerT4:textT7:integerT7:integer
+constraints|T5:lines|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:
+index|T5:lines|T11:lines_entryI1:0I1:0T8:entry_id
+row|T5:lines|I1:1I1:1T10:2026-01-05I3:120I5:10000
+row|T5:lines|I1:2I1:1T10:2026-01-05I3:510I4:1200
+row|T5:lines|I1:3I1:1T10:2026-01-05I3:200I6:-11200
+row|T5:lines|I1:4I1:2T10:2026-01-10I3:110I5:11000
+row|T5:lines|I1:5I1:2T10:2026-01-10I3:400I6:-10000
+row|T5:lines|I1:6I1:2T10:2026-01-10I3:210I5:-1000
+row|T5:lines|I1:7I1:2T10:2026-01-10I3:500I4:4000
+row|T5:lines|I1:8I1:2T10:2026-01-10I3:120I5:-4000
+row|T5:lines|I1:9I1:3T10:2026-01-20I3:105I4:6000
+row|T5:lines|I2:10I1:3T10:2026-01-20I3:110I5:-6000
+row|T5:lines|I2:11I1:4T10:2026-01-21I3:105I5:-5000
+row|T5:lines|I2:12I1:4T10:2026-01-21I3:200I4:5000
+row|T5:lines|I2:13I1:5T10:2026-01-02I3:105I5:50000
+row|T5:lines|I2:14I1:5T10:2026-01-02I3:300I6:-50000
+table|T4:docs|T2:idT4:kindT6:numberT8:party_idT7:bill_toT9:referenceT3:dayT3:dueT8:subtotalT3:taxT5:totalT4:paidT6:statusT8:entry_id
+schema|T4:docs|T8:known-v1I1:0T7:integerT4:textT4:textT7:integerT4:textT4:textT4:textT4:textT7:integerT7:integerT7:integerT7:integerT4:textT7:integer
+constraints|T4:docs|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:
+index|T4:docs|T11:docs_numberI1:1I1:0T6:number
+row|T4:docs|I1:1T8:purchaseT11:BILL-000001I1:2T6:Mill%0A%0AT2:77T10:2026-01-05T10:2026-02-05I5:11200I1:0I5:11200I4:5000T4:openI1:1
+row|T4:docs|I1:2T4:saleT10:INV-000001I1:1T6:Acme%0A%0AT0:T10:2026-01-10T10:2026-02-10I5:10000I4:1000I5:11000I4:6000T4:openI1:2
+table|T9:doc_lines|T2:idT6:doc_idT7:item_idT5:descrT3:qtyT5:priceT7:tax_bpsT6:amountT3:taxT4:costT8:credited
+schema|T9:doc_lines|T8:known-v1I1:0T7:integerT7:integerT7:integerT4:textT7:integerT7:integerT7:integerT7:integerT7:integerT7:integerT7:integer
+constraints|T9:doc_lines|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:3I1:0
+index|T9:doc_lines|T13:doc_lines_docI1:0I1:0T6:doc_id
+row|T9:doc_lines|I1:1I1:1I1:1T4:BoltI6:100000I3:100I1:0I5:10000I1:0I5:10000I1:0
+row|T9:doc_lines|I1:2I1:1I1:0T7:FreightI4:1000I4:1200I1:0I4:1200I1:0I1:0I1:0
+row|T9:doc_lines|I1:3I1:2I1:1T4:BoltI5:40000I3:250I4:1000I5:10000I4:1000I4:4000I1:0
+table|T8:payments|T2:idT6:doc_idT3:dayT6:amountT7:accountT8:entry_idT6:voided
+schema|T8:payments|T8:known-v1I1:0T7:integerT7:integerT4:textT7:integerT7:integerT7:integerT7:integer
+constraints|T8:payments|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:
+index|T8:payments|T12:payments_docI1:0I1:0T6:doc_id
+row|T8:payments|I1:1I1:2T10:2026-01-20I4:6000I3:105I1:3I1:0
+row|T8:payments|I1:2I1:1T10:2026-01-21I4:5000I3:105I1:4I1:0
+table|T5:moves|T2:idT7:item_idT3:dayT3:qtyT5:valueT6:sourceT3:ref
+schema|T5:moves|T8:known-v1I1:0T7:integerT7:integerT4:textT7:integerT7:integerT4:textT7:integer
+constraints|T5:moves|I1:0I1:0I1:0N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:I1:1N0:
+index|T5:moves|T10:moves_itemI1:0I1:0T7:item_id
+row|T5:moves|I1:1I1:1T10:2026-01-05I6:100000I5:10000T8:purchaseI1:1
+row|T5:moves|I1:2I1:1T10:2026-01-10I6:-40000I5:-4000T4:saleI1:2

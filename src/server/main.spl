@@ -17,6 +17,8 @@ use std.cli.cli_util.{get_cli_args}
 use std.io_runtime.{env_get, exit, file_exists}
 use std.nogc_sync_mut.io.tcp.{TcpStream}
 use std.nogc_sync_mut.io.sysinfo_ops.{process_rss_kb}
+use std.nogc_sync_mut.io.process_ops.{process_run_bounded, process_runtime_is_aot_native_v1}
+use std.nogc_sync_mut.sffi.fs.{fd_close}
 use std.nogc_sync_mut.time_prim.{thread_sleep}
 use std.nogc_async_mut.http_server.server.{HttpServer}
 use std.nogc_async_mut.http_server.types.{LocationConfig, HttpRequestData, HttpResponseData, default_server_config, default_location_config, default_response_data}
@@ -24,7 +26,7 @@ use std.nogc_async_mut.http_server.handler.{HandlerRegistry}
 use server.store.{ErpStore, ErpCtx, erp_open, erp_own, erp_query, erp_set_meta, erp_t, erp_col, erp_any}
 use server.auth.{erp_add_user, erp_set_password}
 use server.books.{erp_check_books}
-use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_daily_backup, erp_save_failures}
+use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_daily_backup, erp_save_failures, erp_verify_pending, erp_backup_file}
 
 val ERP_MAX_BODY: i64 = 65536
 
@@ -92,6 +94,19 @@ fn erp_cmd_passwd(store: ErpStore, args: [text]) -> Result<text, text>:
     val _ = erp_set_password(store, ErpCtx(user_id: 0, role: "admin", key: ""), erp_col(rows[0], "id"), env_get("ERP_PASSWORD") ?? "")?
     Ok("password changed; the user's sessions were signed out")
 
+# Reads a backup in a process of its own. "" = it opens and ties out.
+fn erp_check_copy(target: text) -> text:
+    var problem = ""
+    # A check left over from a crashed server may still hold the copy: wait for
+    # it up to five minutes. A lock that never comes free is a failure.
+    for attempt in 0..60:
+        val ran = process_run_bounded("/proc/self/exe", ["check", "--db", target], 300000, 65536)
+        if ran.2 == 0: return ""
+        problem = "{target}: {ran.0.trim()} {ran.1.trim()} (exit {ran.2})"
+        if not problem.contains("is in use by a running erp-server"): return problem
+        thread_sleep(5000)
+    problem
+
 fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text>:
     val listen = erp_opt(args, "--listen", "127.0.0.1:8080")
     val https = args.contains("--behind-https")
@@ -101,7 +116,11 @@ fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text
     if limit_mb < 256: return Err("--restart-at is in MB and must be at least 256")
     val problem = erp_check_books(store)
     if problem != "": return Err("books check failed: {problem}")
-    _erp_app.push(erp_app_new(store, https, erp_opt(args, "--backups", path + ".backups")))
+    val backups = erp_opt(args, "--backups", path + ".backups")
+    var app = erp_app_new(store, https, backups)
+    app.check_elsewhere = process_runtime_is_aot_native_v1()
+    _erp_app.push(app)
+    val elsewhere = app.check_elsewhere
     # The listener shares ports between processes, so a second server on the
     # same address would silently take half of the first one's visitors.
     if TcpStream.connect(listen).is_ok(): return Err("something is already listening on {listen}")
@@ -133,7 +152,13 @@ fn erp_cmd_serve(store: ErpStore, args: [text], path: text) -> Result<text, text
             if limit_kb < opened_kb * 2:
                 limit_kb = opened_kb * 2
                 print "[erp] these books need {opened_kb / 1024} MB; using a memory limit of {limit_kb / 1024} MB"
-            while process_rss_kb() < limit_kb: thread_sleep(500)
+            # Built once: what this loop allocates is never given back.
+            val waiting = erp_backup_file(backups, path, "pending")
+            val checked = erp_backup_file(backups, path, "checked")
+            while process_rss_kb() < limit_kb:
+                if elsewhere:
+                    val _ = erp_verify_pending(waiting, checked, erp_check_copy)
+                thread_sleep(500)
             # Finish the request in progress, then let the service manager
             # start afresh. Sessions, form keys and sign-in limits survive.
             server.stop()
@@ -148,6 +173,12 @@ fn main():
     if path == "" or not ["init", "serve", "check", "passwd"].contains(command):
         erp_fail("usage: erp-server init|serve|check|passwd --db FILE [options]")
         return
+    # The server starts this for its backups, and the child is handed the
+    # server's sockets: visitors' connections would stay open until the check
+    # ends, and a restarted server would lose new ones to it.
+    if command == "check":
+        for fd in 3..1024:
+            val _ = fd_close(fd)
     # A mistyped path must not become an empty company that "ties out".
     if command != "init" and not file_exists(path):
         erp_fail("no database at {path}")

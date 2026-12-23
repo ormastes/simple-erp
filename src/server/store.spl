@@ -9,10 +9,10 @@ use std.database.pure_sql.{PureDatabase}
 use std.database.sql.types.{DbValue, DbRow}
 use std.common.crypto.sha256.{sha256_text}
 use std.common.time_utils.{timestamp_get_year, timestamp_get_month, timestamp_get_day}
-use std.io_runtime.{time_now_unix_micros}
+use std.io_runtime.{time_now_unix_micros, file_copy}
 use std.nogc_sync_mut.io.file_ops.{file_lock}
 
-val ERP_SCHEMA_VERSION: i64 = 1
+val ERP_SCHEMA_VERSION: i64 = 2
 
 class ErpStore:
     db: PureDatabase
@@ -66,6 +66,42 @@ fn erp_schema() -> [text]:
         "CREATE UNIQUE INDEX IF NOT EXISTS items_sku ON items (sku)",
         "CREATE UNIQUE INDEX IF NOT EXISTS docs_number ON docs (number)"
     ]
+
+# Version 2. A new file gets the tables above and then this, like an old one.
+#   day_totals  what each account moved per day, so reports need not read the
+#               ledger; id = YYYYMMDD * 100000 + account
+#   uncleared   cash and bank lines not yet found on a statement
+#   cleared     the lines each reconciled statement contained
+fn erp_schema_2() -> [text]:
+    [
+        "ALTER TABLE doc_lines ADD COLUMN account INTEGER NOT NULL DEFAULT 0",
+        "CREATE TABLE day_totals (id INTEGER PRIMARY KEY, day TEXT NOT NULL, account INTEGER NOT NULL, amount INTEGER NOT NULL)",
+        "CREATE TABLE uncleared (line_id INTEGER PRIMARY KEY, account INTEGER NOT NULL)",
+        "CREATE TABLE cleared (line_id INTEGER PRIMARY KEY, statement_id INTEGER NOT NULL)",
+        "CREATE TABLE statements (id INTEGER PRIMARY KEY, account INTEGER NOT NULL, day TEXT NOT NULL, balance INTEGER NOT NULL)",
+        "CREATE INDEX lines_account_day ON lines (account, day)",
+        "CREATE INDEX docs_status ON docs (status)",
+        "CREATE INDEX cleared_statement ON cleared (statement_id)"
+    ]
+
+fn erp_upgrade_2(store: ErpStore) -> Result<i64, text>:
+    for ddl in erp_schema_2():
+        val _ = erp_exec(store, ddl, [])?
+    for row in erp_query(store, "SELECT day, account, SUM(amount) AS s FROM lines GROUP BY day, account", [])?:
+        val _ = erp_day_total(store, erp_txt(row, "day"), erp_col(row, "account"), erp_col(row, "s"))?
+    for row in erp_query(store, "SELECT id, account FROM lines WHERE account = 100 OR account = 105", [])?:
+        val _ = erp_exec(store, "INSERT INTO uncleared (line_id, account) VALUES (?, ?)", [erp_i(erp_col(row, "id")), erp_i(erp_col(row, "account"))])?
+    erp_set_meta(store, "schema_version", "{ERP_SCHEMA_VERSION}")
+
+pub fn erp_day_key(day: text) -> i64:
+    (day.replace("-", "").to_int() ?? 0) * 100000
+
+# Adds to one day's movement of one account; part of posting a ledger line.
+pub fn erp_day_total(store: ErpStore, day: text, account: i64, amount: i64) -> Result<i64, text>:
+    val id = erp_day_key(day) + account
+    val n = erp_exec(store, "UPDATE day_totals SET amount = amount + ? WHERE id = ?", [erp_i(amount), erp_i(id)])?
+    if n > 0: return Ok(n)
+    erp_exec(store, "INSERT INTO day_totals (id, day, account, amount) VALUES (?, ?, ?, ?)", [erp_i(id), erp_t(day), erp_i(account), erp_i(amount)])
 
 # The standard chart. 110/120/200 are control accounts: only documents and
 # stock movements may post to them (see erp_post_journal), so they always tie
@@ -142,16 +178,25 @@ pub fn erp_open(path: text) -> Result<ErpStore, text>:
     val store = ErpStore(db: db, path: path)
     # A version check must precede any DDL: an older server must not touch a
     # newer company file.
+    var old = false
     match erp_query(store, "SELECT v FROM meta WHERE k = ?", [erp_t("schema_version")]):
         Ok(rows):
             if rows.len() > 0:
                 val found = erp_txt(rows[0], "v")
-                if found != "{ERP_SCHEMA_VERSION}":
+                if found == "{ERP_SCHEMA_VERSION}": return Ok(store)
+                old = found == "1"
+                if not old:
                     return Err("database {path} has schema version {found}; this server needs {ERP_SCHEMA_VERSION}")
-                return Ok(store)
         Err(_): pass
+    if old:
+        # An upgraded file cannot go back to an older server; the copy can.
+        match store.db.checkpoint():
+            Ok(_): pass
+            Err(e): return Err("cannot upgrade {path}: {e}")
+        if not file_copy(path, path + ".before-v{ERP_SCHEMA_VERSION}"): return Err("cannot upgrade {path}: no room for a copy beside it")
     val _ = erp_exec(store, "BEGIN", [])?
-    match erp_create_schema(store):
+    val made = if old: erp_upgrade_2(store) else: erp_create_schema(store)
+    match made:
         Ok(_): pass
         Err(e):
             val _ = erp_exec(store, "ROLLBACK", [])
@@ -167,7 +212,7 @@ fn erp_create_schema(store: ErpStore) -> Result<i64, text>:
     val _ = erp_set_meta(store, "currency", "USD")?
     val _ = erp_set_meta(store, "company", "My Company")?
     val _ = erp_set_meta(store, "closed_through", "")?
-    erp_set_meta(store, "schema_version", "{ERP_SCHEMA_VERSION}")
+    erp_upgrade_2(store)
 
 # --- transactions -----------------------------------------------------------
 

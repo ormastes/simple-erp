@@ -30,7 +30,7 @@ pub fn erp_allowed(role: text, action: text) -> bool:
     if action == "read": return true
     if role == "viewer": return action == "books.read"
     match role:
-        "accountant": ["party.add", "item.add", "quote.post", "quote.invoice", "sale.post", "purchase.post", "payment.post", "payment.void", "doc.void", "journal.post", "account.add", "period.close", "stock.count", "audit.read", "books.read", "bill.pay", "credit.post", "item.edit", "party.edit"].contains(action)
+        "accountant": ["party.add", "item.add", "quote.post", "quote.invoice", "sale.post", "purchase.post", "payment.post", "payment.void", "doc.void", "journal.post", "account.add", "period.close", "stock.count", "audit.read", "books.read", "bill.pay", "bank.reconcile", "credit.post", "item.edit", "party.edit"].contains(action)
         "sales": ["party.add", "quote.post", "quote.invoice", "sale.post", "payment.post", "party.edit"].contains(action)
         "warehouse": ["party.add", "item.add", "purchase.post", "stock.count", "item.edit"].contains(action)
         _: false
