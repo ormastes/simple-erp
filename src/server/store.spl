@@ -120,7 +120,7 @@ fn erp_chart() -> [(i64, text, text)]:
 pub fn erp_query(store: ErpStore, sql: text, params: [DbValue]) -> Result<[DbRow], text>:
     match store.db.query(sql, params):
         Ok(rows): Ok(rows)
-        Err(e): Err("database read failed: {e}")
+        Err(e): Err("database read failed: {e.message()}")
 
 # True when the query finds a row. (`erp_query(..)?.len()` would parse `?.` as
 # optional chaining, which native code rejects on a Result.)
@@ -131,7 +131,7 @@ pub fn erp_any(store: ErpStore, sql: text, params: [DbValue]) -> Result<bool, te
 pub fn erp_exec(store: ErpStore, sql: text, params: [DbValue]) -> Result<i64, text>:
     match store.db.exec(sql, params):
         Ok(n): Ok(n)
-        Err(e): Err("database write failed: {e}")
+        Err(e): Err("database write failed: {e.message()}")
 
 # INSERT and return the new row id.
 pub fn erp_insert(store: ErpStore, sql: text, params: [DbValue]) -> Result<i64, text>:
@@ -174,7 +174,7 @@ pub fn erp_own(path: text) -> Result<i64, text>:
 pub fn erp_open(path: text) -> Result<ErpStore, text>:
     val db = match PureDatabase.open(path):
         Ok(opened): opened
-        Err(e): return Err("cannot open database {path} (the directory must exist and be writable): {e}")
+        Err(e): return Err("cannot open database {path} (the directory must exist and be writable): {e.message()}")
     val store = ErpStore(db: db, path: path)
     # A version check must precede any DDL: an older server must not touch a
     # newer company file.
@@ -192,7 +192,7 @@ pub fn erp_open(path: text) -> Result<ErpStore, text>:
         # An upgraded file cannot go back to an older server; the copy can.
         match store.db.checkpoint():
             Ok(_): pass
-            Err(e): return Err("cannot upgrade {path}: {e}")
+            Err(e): return Err("cannot upgrade {path}: {e.message()}")
         if not file_copy(path, path + ".before-v{ERP_SCHEMA_VERSION}"): return Err("cannot upgrade {path}: no room for a copy beside it")
     val _ = erp_exec(store, "BEGIN", [])?
     val made = if old: erp_upgrade_2(store) else: erp_create_schema(store)

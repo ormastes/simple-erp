@@ -216,6 +216,15 @@ describe "ERP working day":
         file_atomic_write(checked, "!!")
         expect(erp_verify_pending(waiting, checked, erp_verify_copy)).to_equal(true)
         expect(erp_daily_backup(app)).to_contain("stopped twice")
+    it "keeps database details off the page":
+        val app = boot("damaged")
+        val root = login(app, "root", "correct+horse")
+        setup(app, root)
+        file_atomic_write(app.store.path, "not a database")
+        val no = send(app, root, "/parties", "p9", "kind=customer&name=Late")
+        expect(no.status).to_equal(422)
+        expect(no.body).to_contain("Tell your administrator")
+        expect(no.body.contains("BEGIN")).to_equal(false)
     it "reconciles the bank from its page and keeps the ticks when refused":
         val app = boot("bank")
         val root = login(app, "root", "correct+horse")
@@ -231,6 +240,9 @@ describe "ERP working day":
         expect(no.body).to_contain(" checked")
         expect(get(app, root, "/reconcile", "account=105&day=2026-01-20").body).to_contain("name=\"l{line}\"")
         expect(get(app, root, "/reconcile", "account=105&day=2026-01-19").body.contains("name=\"l{line}\"")).to_equal(false)
+        val early = send(app, root, "/reconcile", "r1c", "account=105&day=2026-01-19&balance=27.50&l{line}=1&through=0").body
+        expect(early).to_contain("after the statement")
+        expect(early).to_contain("name=\"l{line}\" value=\"1\"")
         val no2 = send(app, root, "/reconcile", "r1b", "account=105&day=2026-01-31&balance=27.00&through=1").body
         expect(no2.index_of("value=\"1\">All up to").unwrap() < no2.index_of("value=\"0\">The ticked").unwrap()).to_equal(true)
         expect(send(app, root, "/reconcile", "r2", "account=105&day=2026-01-31&balance=27.50&l{line}=1&through=0").status).to_equal(303)

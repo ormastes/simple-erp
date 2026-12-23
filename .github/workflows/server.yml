@@ -149,3 +149,16 @@ jobs:
           sleep 1
           kill -0 "$held"      # closed by the check, not by its exit
           kill -9 "$held"
+
+      - name: A damaged file and a forbidden port are refused in words
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          seq 500 > damaged.db
+          if ./erp-server check --db damaged.db > damaged.txt; then exit 1; fi
+          cat damaged.txt
+          # Native code prints an enum as a number.
+          grep -q 'cannot open database .*writable): .*[a-z]' damaged.txt
+          if timeout 20 ./erp-server serve --db ci.db --listen 127.0.0.1:81 > port.txt; then exit 1; fi
+          cat port.txt
+          grep -q 'cannot start on 127.0.0.1:81: .*[a-z]' port.txt
