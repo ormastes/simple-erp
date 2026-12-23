@@ -428,7 +428,7 @@ pub fn erp_backup(app: ErpApp) -> Result<text, text>:
     if file_exists(erp_backup_file(app.backup_dir, app.store.path, "pending")): return Err("the previous backup is still being checked; try again in a minute")
     match app.store.db.checkpoint():
         Ok(_): pass
-        Err(e): return Err("backup failed: {e}")
+        Err(e): return Err("backup failed: {e.message()}")
     val _ = dir_create_all(app.backup_dir)
     val target = erp_backup_file(app.backup_dir, app.store.path, erp_today(app.store) + "-{time_now_unix_micros()}.db")
     if not file_copy(app.store.path, target): return Err("backup failed: cannot write {target}")
