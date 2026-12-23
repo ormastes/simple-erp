@@ -5,8 +5,8 @@
 # html_escape.
 
 use web.dashboard.{html_escape}
-use server.store.{ErpStore, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_one, erp_meta, erp_day_of, erp_today, erp_day_ok}
-use server.num.{erp_money, erp_qty}
+use server.store.{ErpStore, erp_t, erp_i, erp_col, erp_txt, erp_query, erp_one, erp_meta, erp_day_of, erp_today}
+use server.num.{erp_money, erp_qty, erp_day_ok}
 use server.auth.{ErpSession, erp_allowed, erp_roles}
 use kernel.posting.{tax_payable_account}
 use server.books.{ERP_INPUT_TAX, ErpBalance, erp_balances, erp_total_of, erp_check_books, erp_is_cash, erp_last_statement, erp_statement_key}
