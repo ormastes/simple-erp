@@ -121,6 +121,28 @@ Bank charges and interest are entered in the Journal first. Reconciling changes
 no ledger entry, so it also works in a closed period. A new company starts from zero: reconcile the
 opening balance entry with the first statement. Cash works the same way.
 
+## Import from a PC bang venue server
+
+[simple-pcbang](https://github.com/ormastes/simple-pcbang) leaves one JSON file
+per bill line, payment, purchase and shift end. Stop `serve` first (the company
+file has one owner at a time), then:
+
+```bash
+erp-server import-pcbang --db FILE --site gangnam --spool /srv/pcbang/spool
+```
+
+- The company must keep its books in `KRW`. Give each venue its own `--site`.
+- Each file is posted once, however often you run the import. Files stay as they
+  are. A file that cannot be booked is named, the others are posted, and the
+  command ends with 1.
+- The first run adds the accounts 115 open bills, 116 card sales not yet paid
+  out, 215 purchases not yet paid, 401 play time, 402 food, 403 bill
+  adjustments and 540 cash over and short. It stops if you use one of these
+  numbers for something else.
+- Sales are booked as charged, VAT included. Purchases go to 510. Ask your
+  accountant for the VAT entry, and post card payouts and supplier payments as
+  journal entries against 116 and 215.
+
 ## Backup, restore, check
 
 The first request of each day writes a copy to `<database>.backups/`

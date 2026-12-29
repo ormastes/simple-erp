@@ -5,6 +5,7 @@
 #                      [--restart-at MB]
 #   erp-server check   --db FILE
 #   erp-server passwd  --db FILE --user NAME
+#   erp-server import-pcbang --db FILE --site NAME --spool DIR   (while serve is stopped)
 #
 # init and passwd read the password from the ERP_PASSWORD environment
 # variable, so it never appears in the process list or shell history.
@@ -27,6 +28,7 @@ use std.nogc_async_mut.http_server.handler.{HandlerRegistry}
 use server.store.{ErpStore, ErpCtx, erp_open, erp_own, erp_query, erp_set_meta, erp_t, erp_col, erp_any}
 use server.auth.{erp_add_user, erp_set_password}
 use server.books.{erp_check_books}
+use server.pcbang.{erp_import_pcbang}
 use server.app.{ErpApp, ErpRequest, ErpReply, erp_app_new, erp_handle, erp_daily_backup, erp_backup_due, erp_save_failures, erp_verify_pending, erp_backup_file}
 
 val ERP_MAX_BODY: i64 = 65536
@@ -179,8 +181,8 @@ fn main():
     val args = get_cli_args()
     val path = erp_opt(args, "--db", "")
     val command = if args.len() > 0: args[0] else: ""
-    if path == "" or not ["init", "serve", "check", "passwd"].contains(command):
-        erp_fail("usage: erp-server init|serve|check|passwd --db FILE [options]")
+    if path == "" or not ["init", "serve", "check", "passwd", "import-pcbang"].contains(command):
+        erp_fail("usage: erp-server init|serve|check|passwd|import-pcbang --db FILE [options]")
         return
     # The server starts this for its backups, and the child is handed the
     # server's sockets: visitors' connections would stay open until the check
@@ -205,6 +207,7 @@ fn main():
         "init": erp_cmd_init(store, args)
         "passwd": erp_cmd_passwd(store, args)
         "serve": erp_cmd_serve(store, args, path)
+        "import-pcbang": erp_import_pcbang(store, erp_opt(args, "--site", ""), erp_opt(args, "--spool", ""))
         _:
             val problem = erp_check_books(store)
             if problem == "": Ok("books tie out") else: Err(problem)

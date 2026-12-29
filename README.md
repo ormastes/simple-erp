@@ -49,7 +49,7 @@ run with the candidate SDK.
 
 ```
 src/        catalog, suites, demos, kernel/, framework/, lanes/, dimensions/, report/, units/, web/
-src/server/ the ERP server: store, books, auth, pages, app, main
+src/server/ the ERP server: store, books, auth, pages, app, main, pcbang (import from a venue server)
 ubs_test/   kernel, lane and report specs
 test/       system specs (test/03_system/app/simple_erp)
 doc/        guides, design and plans
