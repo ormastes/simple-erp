@@ -1,0 +1,78 @@
+# @cover src/server/pcbang.spl 80%
+"""
+# PC Bang Import
+
+Files a venue server left are booked once each, tie out, and a file that makes
+no sense is named without holding back the rest.
+"""
+
+use std.spec
+use std.io_runtime.{dir_create_all, dir_list_or_empty, file_delete, file_write}
+use server.store.{ErpStore, erp_open, erp_set_meta}
+use server.books.{erp_balances, erp_check_books}
+use server.pcbang.{erp_import_pcbang}
+
+fn venue_books(name: text, currency: text) -> ErpStore:
+    dir_create_all("build/pcbang_{name}")
+    for old in dir_list_or_empty("build/pcbang_{name}"): file_delete("build/pcbang_{name}/" + old)
+    for suffix in ["", ".wal", ".commit.lock"]: file_delete("build/pcbang_{name}.db" + suffix)
+    val store = erp_open("build/pcbang_{name}.db").unwrap()
+    erp_set_meta(store, "currency", currency).unwrap()
+    store
+
+# Quotes stand for JSON quotes, to keep the postings readable.
+fn put(name: text, uid: text, body: text):
+    file_write("build/pcbang_{name}/{uid}.json", ("{'uid':'" + uid + "','business_day':20817," + body + "}\n").replace("'", "\""))
+
+fn told(r: Result<text, text>) -> text:
+    match r:
+        Ok(m): m
+        Err(e): "refused " + e
+
+fn balance_of(store: ErpStore, account: i64) -> i64:
+    for b in erp_balances(store, "", "9999-12-31").unwrap():
+        if b.account == account: return b.amount
+    0
+
+describe "PC bang import":
+    it "books time, food, a card, cash, a refund, a purchase and a short till, each once":
+        val s = venue_books("day", "KRW")
+        put("day", "charge-1", "'type':'charge','category':'time','currency':'KRW','amount':1500")
+        put("day", "charge-2", "'type':'charge','category':'food','currency':'KRW','amount':4500")
+        put("day", "tender-1", "'type':'tender','method':'card','currency':'KRW','amount':5000")
+        put("day", "tender-2", "'type':'tender','method':'cash','currency':'KRW','amount':1500")
+        put("day", "tender-3", "'type':'tender','method':'cash','currency':'KRW','amount':-500")
+        put("day", "purchase-1", "'type':'purchase','currency':'KRW','amount':4000")
+        put("day", "shift-1", "'type':'shift-close','close':{'variance':-100}")
+        expect(told(erp_import_pcbang(s, "gangnam", "build/pcbang_day"))).to_equal("7 files read, 7 new entries")
+        # Every bill is paid; the till holds 1500 - 500 - 100 won, in hundredths.
+        expect(balance_of(s, 115)).to_equal(0)
+        expect(balance_of(s, 100)).to_equal(90000)
+        expect(balance_of(s, 116)).to_equal(500000)
+        expect(balance_of(s, 402)).to_equal(-450000)
+        expect(balance_of(s, 215)).to_equal(-400000)
+        expect(erp_check_books(s)).to_equal("")
+        expect(told(erp_import_pcbang(s, "gangnam", "build/pcbang_day"))).to_equal("7 files read, 0 new entries")
+        # Another venue has its own charge-1.
+        expect(told(erp_import_pcbang(s, "jamsil", "build/pcbang_day"))).to_equal("7 files read, 7 new entries")
+
+    it "names a broken file and books the others":
+        val s = venue_books("bad", "KRW")
+        put("bad", "charge-1", "'type':'charge','category':'time','currency':'KRW','amount':1500")
+        put("bad", "charge-2", "'type':'charge','category':'rent','currency':'KRW','amount':1500")
+        put("bad", "charge-3", "'type':'charge','category':'time','currency':'USD','amount':1500")
+        put("bad", "charge-4", "'type':'charge','category':'time','currency':'KRW'")
+        file_write("build/pcbang_bad/charge-5.json", "nonsense")
+        val said = told(erp_import_pcbang(s, "gangnam", "build/pcbang_bad"))
+        expect(said).to_contain("5 files read, 1 new entries, 4 refused")
+        expect(said).to_contain("charge-2.json: unknown charge category")
+        expect(said).to_contain("charge-3.json: the currency is not KRW")
+        expect(said).to_contain("charge-4.json: amount is missing")
+        expect(said).to_contain("charge-5.json: not valid JSON")
+
+    it "refuses books in another currency, a missing site and an empty folder":
+        val s = venue_books("no", "USD")
+        expect(told(erp_import_pcbang(s, "gangnam", "build/pcbang_no"))).to_contain("this company keeps its books in USD")
+        erp_set_meta(s, "currency", "KRW").unwrap()
+        expect(told(erp_import_pcbang(s, "", "build/pcbang_no"))).to_contain("--site NAME is required")
+        expect(told(erp_import_pcbang(s, "gangnam", "build/pcbang_no"))).to_contain("no postings")

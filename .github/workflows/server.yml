@@ -128,6 +128,23 @@ jobs:
           kill "$server"; wait "$server" || true
           ./erp-server check --db shop.db
 
+      # The files are from a run of simple-pcbang's integration check.
+      - name: Import a PC bang's postings, each once
+        env:
+          ERP_PASSWORD: ci-only-password
+        run: |
+          set -eu
+          spool=$PWD/ubs_test/fixtures/pcbang_spool
+          cd "$RUNNER_TEMP"
+          ./erp-server init --db bang.db --company Bang --currency KRW
+          ./erp-server import-pcbang --db bang.db --site gangnam --spool "$spool" | tee import.txt
+          grep -q '4 files read, 3 new entries' import.txt
+          ./erp-server import-pcbang --db bang.db --site gangnam --spool "$spool" | grep '4 files read, 0 new entries'
+          cp -r "$spool" broken && echo nonsense > broken/charge-9.json
+          if ./erp-server import-pcbang --db bang.db --site gangnam --spool broken > import.txt; then exit 1; fi
+          grep 'charge-9.json: not valid JSON' import.txt
+          ./erp-server check --db bang.db
+
       - name: Upgrade a version 1 company
         run: |
           set -eu

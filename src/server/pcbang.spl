@@ -1,0 +1,107 @@
+# ERP Server — import from a PC bang venue server (ormastes/simple-pcbang)
+#
+# The venue server leaves one JSON file per posting. Each becomes one balanced
+# entry here. The key is the site and the file's uid, so a file that is read
+# again posts nothing; the files are never changed or removed.
+#
+# Money: the venue counts whole won, these books count hundredths.
+# Prices are booked as charged. VAT is not split out: that depends on the
+# operator's tax status, so the accountant makes that entry.
+
+use server.store.{ErpStore, ErpCtx, erp_i, erp_txt, erp_query, erp_meta, erp_day_of}
+use server.books.{ErpPost, erp_post_journal, erp_add_account}
+use server.num.{ERP_MAX_MONEY}
+use std.common.json.value.{JsonValue, json_parse_value_strict, json_value_field, json_value_text_or, json_value_as_i64}
+use std.io_runtime.{dir_list_or_empty, file_read}
+
+val CASH: i64 = 100
+val PURCHASES: i64 = 510
+val OPEN_BILLS: i64 = 115
+val CARD_CLEARING: i64 = 116
+val SUPPLIERS: i64 = 215
+val TIME_SALES: i64 = 401
+val FOOD_SALES: i64 = 402
+val ADJUSTMENTS: i64 = 403
+val CASH_DIFFERENCE: i64 = 540
+
+fn erp_pcbang_accounts() -> [(i64, text, text)]:
+    [(OPEN_BILLS, "PC bang open bills", "asset"), (CARD_CLEARING, "PC bang card sales not yet paid out", "asset"),
+        (SUPPLIERS, "PC bang purchases not yet paid", "liability"), (TIME_SALES, "PC bang play time", "revenue"),
+        (FOOD_SALES, "PC bang food", "revenue"), (ADJUSTMENTS, "PC bang bill adjustments", "revenue"), (CASH_DIFFERENCE, "Cash over and short", "expense")]
+
+fn erp_pcbang_setup(store: ErpStore, ctx: ErpCtx) -> Result<i64, text>:
+    if erp_meta(store, "currency") != "KRW": return Err("PC bang postings are in KRW, but this company keeps its books in {erp_meta(store, "currency")}")
+    for account in erp_pcbang_accounts():
+        val found = erp_query(store, "SELECT name FROM accounts WHERE id = ?", [erp_i(account.0)])?
+        if found.len() == 0:
+            val _ = erp_add_account(store, ctx, account.0, account.1, account.2)?
+        elif erp_txt(found[0], "name") != account.1:
+            return Err("account {account.0} is already '{erp_txt(found[0], "name")}'; the import needs that number for '{account.1}'")
+    Ok(0)
+
+fn erp_whole(value: JsonValue, name: text) -> Result<i64, text>:
+    val number = json_value_as_i64(json_value_field(value, name))
+    if number.is_none(): return Err("{name} is missing or not a whole number")
+    Ok(number.unwrap())
+
+fn erp_won(value: JsonValue, name: text) -> Result<i64, text>:
+    val won = erp_whole(value, name)?
+    if won > ERP_MAX_MONEY / 100 or won < 0 - ERP_MAX_MONEY / 100: return Err("{name} is out of range")
+    Ok(won * 100)
+
+fn erp_moved(amount: i64, debit: i64, credit: i64) -> [ErpPost]:
+    [ErpPost(account: debit, amount: amount), ErpPost(account: credit, amount: 0 - amount)]
+
+fn erp_pcbang_posts(posting: JsonValue, kind: text) -> Result<[ErpPost], text>:
+    if kind == "shift-close": return Ok(erp_moved(erp_won(json_value_field(posting, "close"), "variance")?, CASH, CASH_DIFFERENCE))
+    if json_value_text_or(json_value_field(posting, "currency"), "") != "KRW": return Err("the currency is not KRW")
+    val amount = erp_won(posting, "amount")?
+    if kind == "purchase": return Ok(erp_moved(amount, PURCHASES, SUPPLIERS))
+    if kind == "charge":
+        match json_value_text_or(json_value_field(posting, "category"), ""):
+            "time": return Ok(erp_moved(amount, OPEN_BILLS, TIME_SALES))
+            "food": return Ok(erp_moved(amount, OPEN_BILLS, FOOD_SALES))
+            "adjust": return Ok(erp_moved(amount, OPEN_BILLS, ADJUSTMENTS))
+            _: return Err("unknown charge category")
+    if kind == "tender":
+        # A refund is a tender below zero, which turns the entry around.
+        match json_value_text_or(json_value_field(posting, "method"), ""):
+            "cash": return Ok(erp_moved(amount, CASH, OPEN_BILLS))
+            "card": return Ok(erp_moved(amount, CARD_CLEARING, OPEN_BILLS))
+            _: return Err("unknown payment method")
+    Err("unknown posting type '{kind}'")
+
+# Ok(0) = nothing to book: a till that matched, or a free delivery.
+fn erp_pcbang_file(store: ErpStore, site: text, name: text, body: text) -> Result<i64, text>:
+    val parsed = json_parse_value_strict(body)
+    if parsed.is_err(): return Err("not valid JSON")
+    val posting = parsed.unwrap()
+    val uid = json_value_text_or(json_value_field(posting, "uid"), "")
+    if uid == "" or uid + ".json" != name: return Err("the uid inside does not match the file name")
+    val kind = json_value_text_or(json_value_field(posting, "type"), "")
+    val day = erp_whole(posting, "business_day")?
+    if day < 0 or day > 100000: return Err("business_day is out of range")
+    val posts = erp_pcbang_posts(posting, kind)?
+    if posts[0].amount == 0: return Ok(0)
+    erp_post_journal(store, ErpCtx(user_id: 0, role: "admin", key: "pcbang:{site}:{uid}"), erp_day_of(day * 86400000000), "PC bang {site} {uid}", posts)
+
+# One bad file does not hold back the others; it is named and the run fails.
+pub fn erp_import_pcbang(store: ErpStore, site: text, spool: text) -> Result<text, text>:
+    if site == "": return Err("--site NAME is required; it keeps the files of two venues apart")
+    for ch in site:
+        if not "abcdefghijklmnopqrstuvwxyz0123456789-".contains(ch): return Err("--site may hold a-z, 0-9 and '-'")
+    val _ = erp_pcbang_setup(store, ErpCtx(user_id: 0, role: "admin", key: ""))?
+    val before = erp_query(store, "SELECT id FROM entries", [])?
+    var read = 0
+    var bad: [text] = []
+    for name in dir_list_or_empty(spool):
+        if not name.ends_with(".json"): continue
+        read = read + 1
+        match erp_pcbang_file(store, site, name, file_read(spool + "/" + name)):
+            Ok(_): pass
+            Err(e): bad.push("{name}: {e}")
+    if read == 0: return Err("no postings in {spool}")
+    val after = erp_query(store, "SELECT id FROM entries", [])?
+    val told = "{read} files read, {after.len() - before.len()} new entries"
+    if bad.len() > 0: return Err("{told}, {bad.len()} refused:\n" + bad.join("\n"))
+    Ok(told)
